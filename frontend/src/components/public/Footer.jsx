@@ -13,7 +13,7 @@ export function Footer() {
         <div>
           <Logo light />
           <p className="mt-4 max-w-sm text-sm leading-6 text-[#dcd5cc]">
-            Bajaranga Puja Committee<br />Palapatana, Srirampur, Odisha, India
+            Bajaranga Puja Committee<br />Palapatana, Srirampur, Pattamundai, Kendrapara
           </p>
         </div>
         <div>

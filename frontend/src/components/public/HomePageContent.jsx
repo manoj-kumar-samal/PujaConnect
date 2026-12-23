@@ -24,7 +24,7 @@ export function HomePageContent() {
               {t("hero.description")}
             </p>
             <p className="mt-4 text-sm font-semibold text-[var(--color-primary-dark)]">
-              {committee.name} · {committee.location}, {committee.state}
+              {committee.name} · {committee.location}, {committee.dist}
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
               <Link href="/events"><Button size="lg">{t("common.exploreEvents")}</Button></Link>

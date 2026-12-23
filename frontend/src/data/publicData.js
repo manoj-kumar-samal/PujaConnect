@@ -1,7 +1,7 @@
 export const committee = {
   name: "Bajaranga Puja Committee",
   location: "Palapatana, Srirampur",
-  state: "Odisha, India"
+  dist: "Pattamundai, Kendrapara"
 };
 
 export const upcomingEvents = [

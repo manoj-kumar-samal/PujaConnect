@@ -14,7 +14,7 @@ export default function ContactPage() {
         <div className="grid gap-6">
           <Card title="Committee">
             <p>Bajaranga Puja Committee</p>
-            <p className="mt-2">Palapatana, Srirampur<br />Odisha, India</p>
+            <p className="mt-2">Palapatana, Srirampur<br />Pattamundai, Kendrapara</p>
           </Card>
           <Card title="Location preview">
             <div className="flex min-h-56 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-soft)] text-center text-sm">
