@@ -4,6 +4,13 @@ import { env } from "./env.js";
 export async function connectDatabase() {
   mongoose.set("strictQuery", true);
 
+  if (env.MONGODB_URI) {
+    await mongoose.connect(env.MONGODB_URI, {
+      serverSelectionTimeoutMS: 5000
+    });
+    return;
+  }
+
   if (!env.MONGODB_PASSWORD) {
     throw new Error("MONGODB_PASSWORD is not configured");
   }

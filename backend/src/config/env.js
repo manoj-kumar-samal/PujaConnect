@@ -4,6 +4,7 @@ import { z } from "zod";
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(5000),
+  MONGODB_URI: z.string().startsWith("mongodb+srv://").optional(),
   MONGODB_USERNAME: z.string().min(1),
   MONGODB_PASSWORD: z.string(),
   MONGODB_HOST: z
@@ -16,7 +17,12 @@ const envSchema = z.object({
   MONGODB_DATABASE: z.string().min(1),
   JWT_SECRET: z.string().min(32).default("development-only-secret-change-before-production"),
   JWT_EXPIRES_IN: z.string().default("7d"),
-  CORS_ORIGIN: z.string().default("http://localhost:3000")
+  CORS_ORIGIN: z.string().default("http://localhost:3000"),
+  COOKIE_SECURE: z.enum(["true", "false"]).default("false"),
+  COOKIE_SAME_SITE: z.enum(["lax", "strict", "none"]).default("lax"),
+  PASSWORD_RESET_EXPIRES_MINUTES: z.coerce.number().int().positive().default(30),
+  ADMIN_SEED_EMAIL: z.string().email().optional(),
+  ADMIN_SEED_PASSWORD: z.string().optional()
 });
 
 const parsed = envSchema.safeParse(process.env);
