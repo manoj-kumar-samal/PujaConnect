@@ -1,22 +1,32 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { PublicLayout } from "@/components/layout/PublicLayout";
 import { PageHero } from "@/components/public/PageHero";
 import { Container } from "@/components/common/Container";
 import { Card } from "@/components/common/Card";
 import { Badge } from "@/components/common/Badge";
-import { upcomingEvents, pastEvents } from "@/data/publicData";
+import { eventService } from "@/services/eventTaskService";
+import { useLanguage } from "@/i18n/LanguageContext";
+import { localizedText } from "@/i18n/localizedText";
 
 export default function EventsPage() {
+  const { language, tUi } = useLanguage();
   const [category, setCategory] = useState("All");
-  const categories = ["All", ...new Set(upcomingEvents.map((event) => event.category))];
-  const visible = category === "All" ? upcomingEvents : upcomingEvents.filter((event) => event.category === category);
+  const [events, setEvents] = useState([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    eventService.publicList({ limit: 100 })
+      .then((data) => setEvents(data.events))
+      .catch((requestError) => setError(requestError.message));
+  }, []);
+  const categories = [tUi("All"), ...new Set(events.map((event) => tUi(event.eventType)))];
+  const visible = category === tUi("All") ? events : events.filter((event) => tUi(event.eventType) === category);
 
   return (
     <PublicLayout>
-      <PageHero eyebrow="Schedule" title="Events and schedules" description="Representative upcoming and past event listings for the public interface." demo />
+      <PageHero eyebrow={tUi("Schedule")} title={tUi("Events and schedules")} description={tUi("Published upcoming events from the Bajaranga Puja Committee.")} />
       <Container className="py-12">
         <div className="flex flex-wrap gap-2" aria-label="Event category filters">
           {categories.map((item) => (
@@ -25,30 +35,20 @@ export default function EventsPage() {
             </button>
           ))}
         </div>
-        <h2 className="mt-8 text-2xl font-bold">Upcoming</h2>
+        <h2 className="mt-8 text-2xl font-bold">{tUi("Upcoming")}</h2>
+        {error && <p className="mt-5 text-sm text-[var(--color-error)]">{error}</p>}
         {visible.length ? (
           <div className="mt-5 grid gap-4 md:grid-cols-2">
             {visible.map((event) => (
-              <Card key={event.slug} title={event.title}>
-                <Badge variant="warning">{event.date}</Badge>
-                <p className="mt-4">{event.time} · {event.location}</p>
-                <p className="mt-2">{event.description}</p>
-                <Link href={`/events/${event.slug}`} className="mt-4 inline-block font-bold text-[var(--color-primary)]">View details →</Link>
+              <Card key={event.id} title={localizedText(event.title, language)}>
+                <Badge variant="warning">{new Date(event.startDateTime).toLocaleString(language === "or" ? "or-IN" : "en-IN", { timeZone: "Asia/Kolkata" })}</Badge>
+                <p className="mt-4">{localizedText(event.venue, language) || tUi("Venue to be announced")}</p>
+                <p className="mt-2">{localizedText(event.description, language)}</p>
+                <Link href={`/events/${event.id}`} className="mt-4 inline-block font-bold text-[var(--color-primary)]">{tUi("View details")} →</Link>
               </Card>
             ))}
           </div>
-        ) : <p className="mt-5 text-[var(--color-muted)]">No events match this category.</p>}
-        <h2 className="mt-12 text-2xl font-bold">Past events</h2>
-        <div className="mt-5 grid gap-4 md:grid-cols-2">
-          {pastEvents.map((event) => (
-            <Card key={event.slug} title={event.title}>
-              <Badge>{event.category}</Badge>
-              <p className="mt-4">{event.date} · {event.time}</p>
-              <p className="mt-2">{event.location}</p>
-              <Link href={`/events/${event.slug}`} className="mt-4 inline-block font-bold text-[var(--color-primary)]">View details →</Link>
-            </Card>
-          ))}
-        </div>
+        ) : <p className="mt-5 text-[var(--color-muted)]">{tUi("No published public events are available.")}</p>}
       </Container>
     </PublicLayout>
   );

@@ -1,25 +1,36 @@
 export const ROLE_PERMISSIONS = {
   ADMIN: "*",
   TREASURER: [
-    "donations.view", "donations.manage", "donations.verify",
+    "announcements.view",
+    "donations.view", "donations.create", "donations.manage", "donations.verify",
+    "members.view",
+    "gallery.view", "gallery.upload",
+    "events.view",
+    "vendors.view", "vendors.manage",
     "expenses.view", "expenses.manage", "expenses.approve_limited",
-    "reports.financial.view", "reports.financial.export"
+    "expenseCategories.view", "expenseCategories.manage",
+    "reports.financial.view", "reports.financial.export",
+    "tasks.view", "tasks.status"
   ],
   SECRETARY: [
     "members.view", "members.manage",
+    "donations.view",
+    "expenses.view",
+    "gallery.view", "gallery.upload", "gallery.moderate",
     "events.view", "events.manage",
     "announcements.view", "announcements.manage",
-    "tasks.view", "tasks.manage", "volunteers.assign",
+    "tasks.view", "tasks.manage",
     "committee.view"
   ],
   MEMBER: [
+    "announcements.view",
+    "events.view",
+    "members.view",
+    "gallery.view", "gallery.upload",
     "profile.view", "profile.update",
     "committee.view",
-    "responsibilities.view"
-  ],
-  VOLUNTEER: [
-    "profile.view",
-    "tasks.own.view", "tasks.own.update"
+    "responsibilities.view",
+    "tasks.view"
   ]
 };
 

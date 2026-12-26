@@ -6,8 +6,10 @@ import { AuthLayout } from "@/components/layout/AuthLayout";
 import { Input } from "@/components/common/Input";
 import { Button } from "@/components/common/Button";
 import { resetPassword } from "@/services/authService";
+import { useLanguage } from "@/i18n/LanguageContext";
 
 function ResetPasswordContent() {
+  const { t } = useLanguage();
   const searchParams = useSearchParams();
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
@@ -21,30 +23,36 @@ function ResetPasswordContent() {
       const token = searchParams.get("token") || String(form.get("token") || "").trim();
       const password = String(form.get("password") || "");
       await resetPassword(token, password);
-      setMessage("Password reset successful. You can now sign in.");
+      setMessage(t("auth.resetSuccess"));
     } catch (error) {
-      setMessage(error.message);
+      setMessage(t("auth.resetRequestError"));
     } finally {
       setLoading(false);
     }
+
   }
 
   return (
-    <AuthLayout title="Reset password">
+    <AuthLayout title={t("auth.resetTitle")}>
       <form onSubmit={handleSubmit} noValidate className="grid gap-5">
-        {!searchParams.get("token") && <Input label="Reset token" id="reset-token" name="token" />}
-        <Input label="New password" id="reset-password" name="password" type="password" autoComplete="new-password" />
-        <p className="text-xs text-[var(--color-muted)]">Use 12+ characters with uppercase, lowercase, number and symbol.</p>
-        <Button type="submit" size="lg" disabled={loading}>{loading ? "Resetting..." : "Reset password"}</Button>
+        {!searchParams.get("token") && <Input label={t("auth.resetToken")} id="reset-token" name="token" />}
+        <Input label={t("auth.newPassword")} id="reset-password" name="password" type="password" autoComplete="new-password" />
+        <p className="text-xs text-[var(--color-muted)]">{t("auth.passwordPolicy")}</p>
+        <Button type="submit" size="lg" disabled={loading}>{loading ? t("auth.resetting") : t("auth.resetTitle")}</Button>
         {message && <p className="text-sm" role="status">{message}</p>}
       </form>
     </AuthLayout>
   );
 }
 
+function ResetPasswordSuspenseFallback() {
+  const { t } = useLanguage();
+  return <AuthLayout title={t("auth.resetTitle")}><div>{t("auth.loadingResetForm")}</div></AuthLayout>;
+}
+
 export default function ResetPasswordPage() {
   return (
-    <Suspense fallback={<AuthLayout title="Reset password"><div>Loading reset form...</div></AuthLayout>}>
+    <Suspense fallback={<ResetPasswordSuspenseFallback />}>
       <ResetPasswordContent />
     </Suspense>
   );

@@ -1,0 +1,99 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { AuthLayout } from "@/components/layout/AuthLayout";
+import { Input } from "@/components/common/Input";
+import { Button } from "@/components/common/Button";
+import { register } from "@/services/authService";
+import { useLanguage } from "@/i18n/LanguageContext";
+import { validateRegistration } from "@/utils/authValidation";
+
+const initialForm = {
+  fullName: "",
+  email: "",
+  phone: "",
+  password: "",
+  confirmPassword: ""
+};
+
+export default function RegisterPage() {
+  const { t, tUi } = useLanguage();
+  const [form, setForm] = useState(initialForm);
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [serverError, setServerError] = useState("");
+  const [success, setSuccess] = useState(false);
+
+  function updateField(event) {
+    const { name, value } = event.target;
+    setForm((current) => ({ ...current, [name]: value }));
+    setFieldErrors((current) => ({ ...current, [name]: undefined }));
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    setServerError("");
+    const errors = validateRegistration(form, tUi);
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) return;
+
+    setLoading(true);
+    try {
+      await register(form);
+      setSuccess(true);
+    } catch (requestError) {
+      setServerError(requestError.message ? tUi(requestError.message) : t("auth.registrationError"));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (success) {
+    return (
+      <AuthLayout title={t("auth.registrationSuccess")}>
+        <div className="grid gap-5 text-center">
+          <p className="text-sm leading-6 text-[var(--color-muted)]">{t("auth.registrationSuccessDetails")}</p>
+          <Link href="/login" className="text-sm font-bold text-[var(--color-primary)]">{t("auth.loginNow")}</Link>
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  return (
+    <AuthLayout title={t("auth.registerTitle")}>
+      <form onSubmit={handleSubmit} noValidate className="grid gap-5">
+        <Input label={t("auth.fullName")} id="register-full-name" name="fullName" value={form.fullName} onChange={updateField} autoComplete="name" error={fieldErrors.fullName} />
+        <Input label={t("auth.emailAddress")} id="register-email" name="email" type="email" value={form.email} onChange={updateField} autoComplete="email" error={fieldErrors.email} />
+        <Input label={t("auth.phoneOptional")} id="register-phone" name="phone" type="tel" value={form.phone} onChange={updateField} autoComplete="tel" error={fieldErrors.phone} />
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <label htmlFor="register-password" className="text-sm font-semibold">{t("auth.password")}</label>
+            <button type="button" onClick={() => setShowPassword((value) => !value)} className="text-xs font-bold text-[var(--color-primary)]">
+              {showPassword ? t("auth.hide") : t("auth.show")}
+            </button>
+          </div>
+          <Input id="register-password" name="password" type={showPassword ? "text" : "password"} value={form.password} onChange={updateField} autoComplete="new-password" error={fieldErrors.password} />
+          <p className="mt-2 text-xs text-[var(--color-muted)]">{t("auth.passwordPolicy")}</p>
+        </div>
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <label htmlFor="register-confirm-password" className="text-sm font-semibold">{t("auth.confirmPassword")}</label>
+            <button type="button" onClick={() => setShowConfirmPassword((value) => !value)} className="text-xs font-bold text-[var(--color-primary)]">
+              {showConfirmPassword ? t("auth.hide") : t("auth.show")}
+            </button>
+          </div>
+          <Input id="register-confirm-password" name="confirmPassword" type={showConfirmPassword ? "text" : "password"} value={form.confirmPassword} onChange={updateField} autoComplete="new-password" error={fieldErrors.confirmPassword} />
+        </div>
+        {serverError && <p className="text-sm font-semibold text-[var(--color-error)]" role="alert">{serverError}</p>}
+        <Button type="submit" size="lg" disabled={loading}>{loading ? t("auth.registering") : t("auth.register")}</Button>
+        <p className="text-center text-sm text-[var(--color-muted)]">
+          {t("auth.alreadyAccount")}{" "}
+          <Link href="/login" className="font-bold text-[var(--color-primary)]">{t("auth.loginNow")}</Link>
+        </p>
+      </form>
+    </AuthLayout>
+  );
+}

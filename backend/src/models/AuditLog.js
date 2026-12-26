@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 const auditLogSchema = new mongoose.Schema(
   {
     action: { type: String, required: true, maxlength: 100 },
-    actorId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    actorId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     targetId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     details: { type: mongoose.Schema.Types.Mixed, default: {} },
     ipAddress: { type: String, default: null }

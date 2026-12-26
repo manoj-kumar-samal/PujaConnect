@@ -1,5 +1,14 @@
 import mongoose from "mongoose";
 import { User } from "../models/User.js";
+import { Member } from "../models/Member.js";
+import { Donation } from "../models/Donation.js";
+import { Task } from "../models/Task.js";
+import { Event } from "../models/Event.js";
+import {
+  countRegisteredCommitteeMembers,
+  countActiveCommitteeMembers,
+  countNewlyJoinedCommitteeMembers
+} from "./member.service.js";
 
 function collection(db, name) {
   return db.collection(name);
@@ -33,32 +42,112 @@ async function findRecent(db, name, limit) {
 
 export async function getDashboardSummary() {
   const db = mongoose.connection.db;
-  const verifiedDonations = await sumPaise(db, "donations", "status", "VERIFIED");
-  const approvedExpenses = await sumPaise(db, "expenses", "status", "APPROVED");
-  const memberCount = await User.countDocuments({ role: "MEMBER", accountStatus: "ACTIVE" });
-  const volunteerCount = await User.countDocuments({ role: "VOLUNTEER", accountStatus: "ACTIVE" });
+  const verifiedDonations = await sumPaise(db, "donations", "paymentStatus", "VERIFIED");
+  const approvedExpenses = await (async () => {
+    if (!(await collectionExists(db, "expenses"))) return 0;
+    const [result] = await collection(db, "expenses").aggregate([
+      { $match: { approvalStatus: "APPROVED" } },
+      { $group: { _id: null, total: { $sum: { $ifNull: ["$amountPaise", 0] } } } }
+    ]).toArray();
+    return result?.total || 0;
+  })();
+  const [expenseStats] = await (async () => {
+    if (!(await collectionExists(db, "expenses"))) return [{}];
+    return collection(db, "expenses").aggregate([
+      { $match: { approvalStatus: "APPROVED" } },
+      { $group: {
+        _id: null,
+        approvedAmountPaise: { $sum: { $ifNull: ["$amountPaise", 0] } },
+        paidAmountPaise: { $sum: { $ifNull: ["$paidAmountPaise", 0] } }
+      } }
+    ]).toArray();
+  })();
+  const pendingExpenseCount = 0;
+  const recentExpenses = await (async () => {
+    if (!(await collectionExists(db, "expenses"))) return [];
+    return collection(db, "expenses").find({}).sort({ expenseDate: -1, createdAt: -1 }).limit(10).toArray();
+  })();
+  const expenseCategoryBreakdown = await (async () => {
+    if (!(await collectionExists(db, "expenses"))) return [];
+    return collection(db, "expenses").aggregate([
+      { $match: { approvalStatus: "APPROVED" } },
+      { $group: { _id: "$category", amountPaise: { $sum: "$amountPaise" } } },
+      { $sort: { amountPaise: -1 } }
+    ]).toArray();
+  })();
+  const memberCount = await countRegisteredCommitteeMembers();
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const tomorrow = new Date(today);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const [donationStats] = await Donation.aggregate([
+    { $match: { paymentStatus: "VERIFIED" } },
+    { $group: {
+      _id: null,
+      todayVerifiedPaise: { $sum: { $cond: [{ $and: [{ $gte: ["$verifiedAt", today] }, { $lt: ["$verifiedAt", tomorrow] }] }, "$amountPaise", 0] } },
+      donorNames: { $addToSet: "$donorName" }
+    } }
+  ]);
+  const pendingDonationCount = await Donation.countDocuments({ paymentStatus: "PENDING" });
+  const numberOfDonors = donationStats?.donorNames?.length || 0;
+  const taskStats = [{
+    activeTasks: await Task.countDocuments({ status: { $nin: ["COMPLETED", "CANCELLED"] } }),
+    pendingTasks: await Task.countDocuments({ status: "TODO" }),
+    inProgressTasks: await Task.countDocuments({ status: "IN_PROGRESS" }),
+    completedTasks: await Task.countDocuments({ status: "COMPLETED" }),
+    overdueTasks: await Task.countDocuments({ dueDate: { $ne: null, $lt: new Date() }, status: { $nin: ["COMPLETED", "CANCELLED"] } })
+  }];
+  const [recentTaskAssignments] = await Promise.all([
+    Task.find({}).populate("assignedTo", "fullName role").sort({ createdAt: -1 }).limit(10)
+  ]);
+  const activeMemberCount = await countActiveCommitteeMembers();
+  const inactiveMemberCount = await Member.countDocuments({ status: "INACTIVE" });
+  const newlyJoinedStart = new Date();
+  newlyJoinedStart.setDate(newlyJoinedStart.getDate() - 30);
+  const newlyJoinedMemberCount = await countNewlyJoinedCommitteeMembers(newlyJoinedStart);
+  const linkedMemberIds = await Member.distinct("linkedUserId", { linkedUserId: { $ne: null } });
+  const roleDistribution = await User.aggregate([
+    { $match: { _id: { $in: linkedMemberIds }, role: { $in: ["ADMIN", "TREASURER", "SECRETARY", "MEMBER"] } } },
+    { $group: { _id: "$role", count: { $sum: 1 } } },
+    { $sort: { count: -1 } }
+  ]).then((rows) => rows.map((row) => ({ role: row._id, count: row.count })));
 
   let upcomingEvents = 0;
   let pendingVerifications = 0;
   if (await collectionExists(db, "events")) {
     upcomingEvents = await collection(db, "events").countDocuments({
-      startDate: { $gte: new Date() },
-      status: { $ne: "UNPUBLISHED" }
+      startDateTime: { $gte: new Date() },
+      status: "PUBLISHED"
     });
   }
   if (await collectionExists(db, "donations")) {
     pendingVerifications = await collection(db, "donations").countDocuments({ status: "PENDING" });
   }
-  if (await collectionExists(db, "expenses")) {
-    pendingVerifications += await collection(db, "expenses").countDocuments({ status: "PENDING" });
-  }
 
   return {
+    activeTasks: taskStats[0]?.activeTasks || 0,
+    pendingTasks: taskStats[0]?.pendingTasks || 0,
+    inProgressTasks: taskStats[0]?.inProgressTasks || 0,
+    completedTasks: taskStats[0]?.completedTasks || 0,
+    overdueTasks: taskStats[0]?.overdueTasks || 0,
+    recentTaskAssignments,
     totalVerifiedDonationsPaise: verifiedDonations,
+    todayVerifiedDonationsPaise: donationStats?.todayVerifiedPaise || 0,
+    pendingDonationCount,
+    numberOfDonors,
     totalApprovedExpensesPaise: approvedExpenses,
+    totalPaidExpenseAmountPaise: expenseStats?.paidAmountPaise || 0,
+    outstandingExpenseAmountPaise: Math.max(0, (expenseStats?.approvedAmountPaise || 0) - (expenseStats?.paidAmountPaise || 0)),
+    pendingExpenseApprovals: pendingExpenseCount,
+    recentExpenses,
+    expenseCategoryBreakdown: expenseCategoryBreakdown.map((item) => ({ category: item._id || "Miscellaneous", amountPaise: item.amountPaise })),
     availableBalancePaise: verifiedDonations - approvedExpenses,
     registeredMembers: memberCount,
-    registeredVolunteers: volunteerCount,
+    totalMembers: memberCount,
+    activeMembers: activeMemberCount,
+    inactiveMembers: inactiveMemberCount,
+    newlyJoinedMembers: newlyJoinedMemberCount,
+    roleDistribution,
     upcomingEvents,
     pendingVerificationItems: pendingVerifications
   };
@@ -95,8 +184,8 @@ export async function getMonthlyStatistics(months = 12) {
     });
   }
 
-  await aggregate("donations", "status", "VERIFIED", "paymentDate", "amountPaise", "donationsPaise");
-  await aggregate("expenses", "status", "APPROVED", "expenseDate", "amountPaise", "expensesPaise");
+  await aggregate("donations", "paymentStatus", "VERIFIED", "donationDate", "amountPaise", "donationsPaise");
+  await aggregate("expenses", "approvalStatus", "APPROVED", "expenseDate", "amountPaise", "expensesPaise");
   return buckets;
 }
 
@@ -104,7 +193,7 @@ export async function getPaymentDistribution() {
   const db = mongoose.connection.db;
   if (!(await collectionExists(db, "donations"))) return [];
   return collection(db, "donations").aggregate([
-    { $match: { status: "VERIFIED" } },
+    { $match: { paymentStatus: "VERIFIED" } },
     { $group: { _id: { $ifNull: ["$paymentMethod", "Unknown"] }, amountPaise: { $sum: { $ifNull: ["$amountPaise", 0] } }, count: { $sum: 1 } } },
     { $sort: { amountPaise: -1 } }
   ]).toArray().then((rows) => rows.map((row) => ({
@@ -174,11 +263,9 @@ export async function getMyTasks(userId, limit = 20) {
     $or: [
       { assignedTo: id },
       { assigneeId: id },
-      { volunteerId: id },
       { userId: id },
       { assignedTo: userId },
       { assigneeId: userId },
-      { volunteerId: userId },
       { userId: userId }
     ]
   };

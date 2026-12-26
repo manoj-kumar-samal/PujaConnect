@@ -1,6 +1,6 @@
 import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
-import { User } from "../models/User.js";
+import { USER_ROLES, User } from "../models/User.js";
 import { hasPermission } from "../config/permissions.js";
 
 export function createToken(user) {
@@ -25,7 +25,7 @@ export async function authenticate(req, res, next) {
     const payload = jwt.verify(token, env.JWT_SECRET);
     const user = await User.findById(payload.sub).select("+passwordHash");
 
-    if (!user || user.accountStatus !== "ACTIVE") {
+    if (!user || user.accountStatus !== "ACTIVE" || !USER_ROLES.includes(user.role)) {
       return res.status(401).json({ success: false, message: "Invalid or inactive account" });
     }
     if (payload.tokenVersion !== user.tokenVersion) {

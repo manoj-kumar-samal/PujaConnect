@@ -1,0 +1,691 @@
+import test, { before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import mongoose from "mongoose";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import supertest from "supertest";
+import fs from "node:fs/promises";
+import path from "node:path";
+
+process.env.NODE_ENV = "test";
+process.env.JWT_SECRET = "test-secret-that-is-at-least-32-characters-long";
+process.env.MONGODB_USERNAME = "test";
+process.env.MONGODB_PASSWORD = "test";
+process.env.MONGODB_HOST = "test.mongodb.net";
+process.env.MONGODB_DATABASE = "test";
+
+let mongod;
+let request;
+const uploadedPaths = [];
+
+function auth(token) {
+  return {
+    Authorization: `Bearer ${token}`,
+    Cookie: "pujaconnect_csrf=test-token",
+    "X-CSRF-Token": "test-token"
+  };
+}
+
+const { User } = await import("../src/models/User.js");
+const { Member } = await import("../src/models/Member.js");
+const { getDashboardSummary } = await import("../src/services/dashboard.service.js");
+const { hashPassword } = await import("../src/utils/password.js");
+const { createToken } = await import("../src/middleware/auth.middleware.js");
+
+before(async () => {
+  mongod = await MongoMemoryServer.create({ binary: { version: "7.0.24" } });
+  await mongoose.connect(mongod.getUri());
+  const app = (await import("../src/server.js")).app;
+  request = supertest(app);
+});
+
+beforeEach(async () => {
+  await mongoose.connection.db.dropDatabase();
+});
+
+after(async () => {
+  await Promise.all(uploadedPaths.map((filePath) => fs.unlink(filePath).catch(() => {})));
+  await mongoose.disconnect();
+  if (mongod) await mongod.stop();
+});
+
+test("the four supported roles can authenticate", async () => {
+  const password = "TestPassword1!";
+  const passwordHash = await hashPassword(password);
+  for (const role of ["ADMIN", "TREASURER", "SECRETARY", "MEMBER"]) {
+    await User.create({
+      fullName: `${role} User`,
+      email: `${role.toLowerCase()}@test.local`,
+      passwordHash,
+      role,
+      accountStatus: "ACTIVE"
+    });
+    const response = await request.post("/api/v1/auth/login").send({
+      email: `${role.toLowerCase()}@test.local`,
+      password
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.data.user.role, role);
+    assert.ok(Array.isArray(response.body.data.user.permissions));
+    assert.equal(response.body.data.user.permissions.includes("*"), role === "ADMIN");
+  }
+});
+
+test("assigned role persists in User, login, and authenticated profile", async () => {
+  const passwordHash = await hashPassword("StrongPassword1!");
+  const user = await User.create({
+    fullName: "Persistent Role Member",
+    email: "persistent-role@test.local",
+    passwordHash,
+    role: "MEMBER",
+    accountStatus: "ACTIVE"
+  });
+  const admin = await User.create({
+    fullName: "Persistent Role Admin",
+    email: "persistent-role-admin@test.local",
+    passwordHash,
+    role: "ADMIN",
+    accountStatus: "ACTIVE"
+  });
+  await Member.create({
+    fullName: "Persistent Role Member",
+    membershipNumber: "BC-2027-9302",
+    phone: "+919876543298",
+    address: "Persistent role test address",
+    status: "ACTIVE",
+    linkedUserId: user._id,
+    joiningDate: new Date(),
+    createdBy: admin._id,
+    updatedBy: admin._id
+  });
+
+  const changed = await request.patch(`/api/v1/auth/accounts/${user._id}`)
+    .set(auth(createToken(admin)))
+    .send({ role: "SECRETARY" });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.body.data.user.role, "SECRETARY");
+  assert.equal((await User.findById(user._id)).role, "SECRETARY");
+  const linkedMember = await Member.findOne({ linkedUserId: user._id });
+
+  const login = await request.post("/api/v1/auth/login").send({
+    email: "persistent-role@test.local",
+    password: "StrongPassword1!"
+  });
+  assert.equal(login.status, 200);
+  assert.equal(login.body.data.user.role, "SECRETARY");
+
+  const persisted = await User.findById(user._id);
+  const me = await request.get("/api/v1/auth/me")
+    .set(auth(createToken(persisted)));
+  assert.equal(me.status, 200);
+  assert.equal(me.body.data.user.role, "SECRETARY");
+});
+
+test("all four roles can update and protect their own profile and password", async () => {
+  const passwordHash = await hashPassword("StrongPassword1!");
+  for (const role of ["ADMIN", "TREASURER", "SECRETARY", "MEMBER"]) {
+    const user = await User.create({
+      fullName: `${role} Settings User`,
+      email: `${role.toLowerCase()}-settings@test.local`,
+      passwordHash,
+      role,
+      accountStatus: "ACTIVE"
+    });
+    const token = createToken(user);
+    const profile = await request.patch("/api/v1/auth/me/profile")
+      .set(auth(token))
+      .send({ fullName: `${role} Updated`, phone: "9876543210" });
+    assert.equal(profile.status, 200);
+    assert.equal(profile.body.data.user.fullName, `${role} Updated`);
+    assert.equal(profile.body.data.user.role, role);
+
+    const password = await request.post("/api/v1/auth/change-password")
+      .set(auth(token))
+      .send({ currentPassword: "StrongPassword1!", newPassword: "NewStrongPassword2!", confirmPassword: "NewStrongPassword2!" });
+    assert.equal(password.status, 200);
+  }
+
+  const secondMember = await User.findOne({ email: "member-settings@test.local" });
+  const anotherMember = await User.create({
+    fullName: "Another Member",
+    email: "another-settings@test.local",
+    passwordHash,
+    role: "MEMBER",
+    accountStatus: "ACTIVE"
+  });
+  const denied = await request.patch("/api/v1/auth/me/profile")
+    .set(auth(createToken(secondMember)))
+    .send({ fullName: "Changed", role: "ADMIN", accountStatus: "INACTIVE" });
+  assert.equal(denied.status, 400);
+  assert.equal((await User.findById(anotherMember._id)).role, "MEMBER");
+});
+
+test("public member directory exposes only active committee roles and linked names/photos", async () => {
+  const passwordHash = await hashPassword("StrongPassword1!");
+  const admin = await User.create({
+    fullName: "Public Admin",
+    email: "public-admin@test.local",
+    passwordHash,
+    role: "ADMIN",
+    accountStatus: "ACTIVE"
+  });
+  const secretary = await User.create({
+    fullName: "Public Secretary",
+    email: "public-secretary@test.local",
+    passwordHash,
+    role: "SECRETARY",
+    accountStatus: "ACTIVE",
+    profilePhotoUrl: "/uploads/profiles/secretary.jpg"
+  });
+  const inactive = await User.create({
+    fullName: "Inactive Member",
+    email: "inactive-public@test.local",
+    passwordHash,
+    role: "MEMBER",
+    accountStatus: "INACTIVE"
+  });
+
+  await Member.create({
+    fullName: "Public Secretary",
+    membershipNumber: "BC-2027-9303",
+    address: "Public member test address",
+    status: "ACTIVE",
+    linkedUserId: secretary._id,
+    joiningDate: new Date(),
+    createdBy: admin._id,
+    updatedBy: admin._id
+  });
+  await Member.create({
+    fullName: "Unlinked Public Member",
+    membershipNumber: "BC-2027-9304",
+    address: "Unlinked member test address",
+    status: "ACTIVE",
+    joiningDate: new Date(),
+    createdBy: admin._id,
+    updatedBy: admin._id
+  });
+  await Member.create({
+    fullName: "Inactive Linked Member",
+    membershipNumber: "BC-2027-9305",
+    address: "Inactive member test address",
+    status: "ACTIVE",
+    linkedUserId: inactive._id,
+    joiningDate: new Date(),
+    createdBy: admin._id,
+    updatedBy: admin._id
+  });
+
+  const response = await request.get("/api/v1/members/public");
+  assert.equal(response.status, 200);
+  assert.equal(response.body.data.members.some((member) => member.fullName === "Public Secretary" && member.role === "SECRETARY"), true);
+  assert.equal(response.body.data.members.some((member) => member.fullName === "Unlinked Public Member" && member.role === "MEMBER"), true);
+  assert.equal(response.body.data.members.some((member) => member.fullName === "Inactive Member"), false);
+  assert.equal(response.body.data.members.some((member) => member.role === "ADMIN"), false);
+  assert.equal(response.body.data.members.some((member) => "phone" in member || "email" in member || "address" in member), false);
+});
+
+test("unsupported role assignment and authentication are rejected", async () => {
+  await assert.rejects(
+    User.create({
+      fullName: "Unsupported User",
+      email: "unsupported@test.local",
+      passwordHash: "unused",
+      role: "VOLUNTEER",
+      accountStatus: "ACTIVE"
+    }),
+    /not a valid enum value/
+  );
+
+  const passwordHash = await hashPassword("TestPassword1!");
+  const inserted = await User.collection.insertOne({
+    fullName: "Existing Unsupported User",
+    email: "existing-unsupported@test.local",
+    passwordHash,
+    role: "VOLUNTEER",
+    accountStatus: "ACTIVE",
+    tokenVersion: 0,
+    preferredLanguage: "en",
+    emailVerified: false,
+    createdAt: new Date(),
+    updatedAt: new Date()
+  });
+
+  const login = await request.post("/api/v1/auth/login").send({
+    email: "existing-unsupported@test.local",
+    password: "TestPassword1!"
+  });
+  assert.equal(login.status, 401);
+
+  const token = createToken({
+    _id: inserted.insertedId,
+    role: "VOLUNTEER",
+    tokenVersion: 0
+  });
+  const me = await request.get("/api/v1/auth/me").set("Authorization", `Bearer ${token}`);
+  assert.equal(me.status, 401);
+});
+
+test("public registration creates only MEMBER accounts and supports login", async () => {
+  const registration = await request.post("/api/v1/auth/register").send({
+    fullName: "Public Member",
+    email: "public-member@test.local",
+    phone: "9876543210",
+    password: "StrongPassword1!",
+    confirmPassword: "StrongPassword1!"
+  });
+  assert.equal(registration.status, 201);
+  assert.equal(registration.body.data.user.role, "MEMBER");
+  assert.equal(registration.body.data.user.accountStatus, "ACTIVE");
+  assert.equal(registration.body.data.user.emailVerified, false);
+  assert.equal("passwordHash" in registration.body.data.user, false);
+  assert.equal(await Member.countDocuments({ linkedUserId: registration.body.data.user.id }), 1);
+
+  const admin = await User.create({
+    fullName: "Members Admin",
+    email: "members-admin@test.local",
+    passwordHash: await hashPassword("StrongPassword1!"),
+    role: "ADMIN",
+    accountStatus: "ACTIVE"
+  });
+  const members = await request.get("/api/v1/members").set(auth(createToken(admin)));
+  assert.equal(members.status, 200);
+  assert.equal(members.body.data.members.some((member) => member.fullName === "Public Member"), true);
+  const member = members.body.data.members.find((entry) => entry.fullName === "Public Member");
+  assert.equal(member.email, "public-member@test.local");
+  assert.equal(member.linkedAccount.role, "MEMBER");
+  assert.equal(member.linkedAccount.accountStatus, "ACTIVE");
+
+  const login = await request.post("/api/v1/auth/login").send({
+    email: "public-member@test.local",
+    password: "StrongPassword1!"
+  });
+  assert.equal(login.status, 200);
+  assert.equal(login.body.data.user.role, "MEMBER");
+});
+
+test("ADMIN members includes an unverified MEMBER account without a member record", async () => {
+  const admin = await User.create({
+    fullName: "Member List Admin",
+    email: "member-list-admin@test.local",
+    passwordHash: "unused",
+    role: "ADMIN",
+    accountStatus: "ACTIVE"
+  });
+
+  const satya = await User.create({
+    fullName: "Satya",
+    email: "satya@gmail.com",
+    passwordHash: "unused",
+    role: "MEMBER",
+    accountStatus: "ACTIVE",
+    emailVerified: false
+  });
+  const list = await request.get("/api/v1/members?search=satya@gmail.com&page=1&limit=20")
+    .set(auth(createToken(admin)));
+  assert.equal(list.status, 200);
+  assert.equal(list.body.data.pagination.total, 1);
+  assert.equal(list.body.data.members.length, 1);
+  assert.equal(list.body.data.members[0].email, "satya@gmail.com");
+  assert.equal(list.body.data.members[0].linkedAccount.role, "MEMBER");
+  assert.equal(list.body.data.members[0].linkedAccount.accountStatus, "ACTIVE");
+  assert.equal(await Member.countDocuments({ linkedUserId: satya._id }), 0);
+
+  const details = await request.get(`/api/v1/members/${satya._id}`)
+    .set(auth(createToken(admin)));
+  assert.equal(details.status, 200);
+  assert.equal(details.body.data.member.email, "satya@gmail.com");
+  assert.equal(details.body.data.member.linkedAccount.role, "MEMBER");
+
+  const existingUser = await User.create({
+    fullName: "Existing Linked Member",
+    email: "existing-linked@test.local",
+    passwordHash: "unused",
+    role: "MEMBER",
+    accountStatus: "ACTIVE"
+  });
+  await Member.create({
+    fullName: "Existing Linked Member",
+    membershipNumber: "BC-2027-9001",
+    phone: "+919876543210",
+    address: "Test address",
+    status: "ACTIVE",
+    linkedUserId: existingUser._id,
+    joiningDate: new Date(),
+    createdBy: admin._id,
+    updatedBy: admin._id
+  });
+  const paginated = await request.get("/api/v1/members?page=1&limit=1")
+    .set(auth(createToken(admin)));
+  assert.equal(paginated.status, 200);
+  assert.equal(paginated.body.data.pagination.total, 2);
+  assert.equal(paginated.body.data.members.length, 1);
+});
+
+test("all committee roles can view the directory with role-appropriate private fields", async () => {
+  const passwordHash = await hashPassword("StrongPassword1!");
+  const users = {};
+  for (const role of ["ADMIN", "SECRETARY", "TREASURER", "MEMBER"]) {
+    users[role] = await User.create({
+      fullName: `${role} Directory User`,
+      email: `${role.toLowerCase()}-directory@test.local`,
+      passwordHash,
+      role,
+      accountStatus: "ACTIVE"
+    });
+  }
+  const secondMember = await User.create({
+    fullName: "Second Directory Member",
+    email: "second-directory@test.local",
+    passwordHash,
+    role: "MEMBER",
+    accountStatus: "ACTIVE"
+  });
+  await Member.create({
+    fullName: "Directory Member",
+    membershipNumber: "BC-2027-9101",
+    phone: "+919876543211",
+    email: "directory-member@test.local",
+    address: "Directory test address",
+    status: "ACTIVE",
+    linkedUserId: users.MEMBER._id,
+    joiningDate: new Date(),
+    createdBy: users.ADMIN._id,
+    updatedBy: users.ADMIN._id
+  });
+  await Member.create({
+    fullName: "Second Directory Member",
+    membershipNumber: "BC-2027-9102",
+    phone: "+919876543212",
+    email: "second-directory@test.local",
+    address: "Second directory test address",
+    status: "ACTIVE",
+    linkedUserId: secondMember._id,
+    joiningDate: new Date(),
+    createdBy: users.ADMIN._id,
+    updatedBy: users.ADMIN._id
+  });
+
+  for (const role of ["ADMIN", "SECRETARY", "TREASURER", "MEMBER"]) {
+    const list = await request.get("/api/v1/members")
+      .set(auth(createToken(users[role])));
+    assert.equal(list.status, 200);
+    assert.equal(list.body.data.members.some((member) => member.fullName === "Directory Member"), true);
+    assert.equal(list.body.data.members.some((member) => member.fullName === "Second Directory Member"), true);
+  }
+
+  const filtered = await request.get("/api/v1/members?status=ACTIVE&search=Directory&page=1&limit=1")
+    .set(auth(createToken(users.ADMIN)));
+  assert.equal(filtered.status, 200);
+  assert.equal(filtered.body.data.pagination.total, 2);
+  assert.equal(filtered.body.data.members.length, 1);
+
+  for (const role of ["ADMIN", "SECRETARY"]) {
+    const privateList = await request.get("/api/v1/members")
+      .set(auth(createToken(users[role])));
+    const privateMember = privateList.body.data.members.find((member) => member.fullName === "Directory Member");
+    assert.equal(privateMember.email, "directory-member@test.local");
+    assert.equal(privateMember.phone, "+919876543211");
+    assert.equal(privateMember.address, "Directory test address");
+  }
+
+  const createInput = {
+    fullName: "Secretary Created Member",
+    phone: "9876543213",
+    email: "secretary-created@test.local",
+    address: "Secretary created test address"
+  };
+  for (const role of ["MEMBER", "TREASURER"]) {
+    const denied = await request.post("/api/v1/members")
+      .set(auth(createToken(users[role])))
+      .send(createInput);
+    assert.equal(denied.status, 403);
+  }
+  const allowed = await request.post("/api/v1/members")
+    .set(auth(createToken(users.SECRETARY)))
+    .send(createInput);
+  assert.equal(allowed.status, 201);
+
+  const memberList = await request.get("/api/v1/members")
+    .set(auth(createToken(users.MEMBER)));
+  const own = memberList.body.data.members.find((member) => member.fullName === "Directory Member");
+  const other = memberList.body.data.members.find((member) => member.fullName === "Second Directory Member");
+  assert.equal(own.email, "directory-member@test.local");
+  assert.equal(own.phone, "+919876543211");
+  assert.equal(own.address, "Directory test address");
+  assert.equal(other.email, undefined);
+  assert.equal(other.phone, undefined);
+  assert.equal(other.address, undefined);
+
+  const treasurerList = await request.get("/api/v1/members")
+    .set(auth(createToken(users.TREASURER)));
+  const treasurerMember = treasurerList.body.data.members.find((member) => member.fullName === "Directory Member");
+  assert.equal(treasurerMember.phone, "+919876543211");
+  assert.equal(treasurerMember.email, undefined);
+  assert.equal(treasurerMember.address, undefined);
+});
+
+test("dashboard total members matches the registered-member definition", async () => {
+  const admin = await User.create({
+    fullName: "Dashboard Admin",
+    email: "dashboard-admin@test.local",
+    passwordHash: "unused",
+    role: "ADMIN",
+    accountStatus: "ACTIVE"
+  });
+
+  const linkedMember = await User.create({
+    fullName: "Linked Dashboard Member",
+    email: "linked-dashboard-member@test.local",
+    passwordHash: "unused",
+    role: "MEMBER",
+    accountStatus: "ACTIVE",
+    emailVerified: false
+  });
+  await User.create({
+    fullName: "Unlinked Dashboard Member",
+    email: "unlinked-dashboard-member@test.local",
+    passwordHash: "unused",
+    role: "MEMBER",
+    accountStatus: "ACTIVE",
+    emailVerified: false
+  });
+  await User.create({
+    fullName: "Inactive Dashboard Member",
+    email: "inactive-dashboard-member@test.local",
+    passwordHash: "unused",
+    role: "MEMBER",
+    accountStatus: "INACTIVE",
+    emailVerified: false
+  });
+  await Member.create({
+    fullName: "Linked Dashboard Member",
+    membershipNumber: "BC-2027-9201",
+    phone: "+919876543221",
+    address: "Dashboard test address",
+    status: "ACTIVE",
+    linkedUserId: linkedMember._id,
+    joiningDate: new Date(),
+    createdBy: admin._id,
+    updatedBy: admin._id
+  });
+
+  const summary = await getDashboardSummary();
+  assert.equal(summary.totalMembers, 3);
+  assert.equal(summary.registeredMembers, 3);
+  assert.equal(summary.activeMembers, 2);
+  assert.equal(summary.newlyJoinedMembers, 3);
+});
+
+test("gallery uploads enforce role permissions and public approval", async () => {
+  const passwordHash = await hashPassword("StrongPassword1!");
+  const users = {};
+  for (const role of ["ADMIN", "SECRETARY", "TREASURER", "MEMBER"]) {
+    users[role] = await User.create({
+      fullName: `${role} Gallery User`,
+      email: `${role.toLowerCase()}-gallery@test.local`,
+      passwordHash,
+      role,
+      accountStatus: "ACTIVE"
+    });
+  }
+
+  const uploads = {};
+  for (const role of ["ADMIN", "SECRETARY", "TREASURER", "MEMBER"]) {
+    const response = await request.post("/api/v1/gallery")
+      .set(auth(createToken(users[role])))
+      .attach("file", Buffer.from("gallery-test"), {
+        filename: `${role.toLowerCase()}.png`,
+        contentType: "image/png"
+      });
+    assert.equal(response.status, 201);
+    assert.equal(response.body.data.upload.status, "PENDING");
+    assert.equal(response.body.data.upload.uploaderId, users[role]._id.toString());
+    uploads[role] = response.body.data.upload;
+    uploadedPaths.push(path.join(process.cwd(), "uploads", response.body.data.upload.fileUrl.split("/").pop()));
+  }
+
+  for (const role of ["ADMIN", "SECRETARY", "TREASURER", "MEMBER"]) {
+    const list = await request.get("/api/v1/gallery")
+      .set(auth(createToken(users[role])));
+    assert.equal(list.status, 200);
+    assert.equal(list.body.data.uploads.length, 4);
+  }
+
+  const invalidType = await request.post("/api/v1/gallery")
+    .set(auth(createToken(users.MEMBER)))
+    .attach("file", Buffer.from("not-an-image"), {
+      filename: "invalid.txt",
+      contentType: "text/plain"
+    });
+  assert.equal(invalidType.status, 400);
+
+  const oversized = await request.post("/api/v1/gallery")
+    .set(auth(createToken(users.MEMBER)))
+    .attach("file", Buffer.alloc(10 * 1024 * 1024 + 1), {
+      filename: "oversized.png",
+      contentType: "image/png"
+    });
+  assert.equal(oversized.status, 400);
+
+  const deniedModeration = await request.patch(`/api/v1/gallery/${uploads.MEMBER.id}/status`)
+    .set(auth(createToken(users.TREASURER)))
+    .send({ status: "APPROVED" });
+  assert.equal(deniedModeration.status, 403);
+
+  const approved = await request.patch(`/api/v1/gallery/${uploads.MEMBER.id}/status`)
+    .set(auth(createToken(users.SECRETARY)))
+    .send({ status: "APPROVED" });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.body.data.upload.status, "APPROVED");
+
+  const rejected = await request.patch(`/api/v1/gallery/${uploads.TREASURER.id}/status`)
+    .set(auth(createToken(users.ADMIN)))
+    .send({ status: "REJECTED", rejectionReason: "Test rejection" });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.body.data.upload.status, "REJECTED");
+
+  const publicGallery = await request.get("/api/v1/gallery/public");
+  assert.equal(publicGallery.status, 200);
+  assert.equal(publicGallery.body.data.uploads.some((item) => item.id === uploads.MEMBER.id), true);
+  assert.equal(publicGallery.body.data.uploads.some((item) => item.id === uploads.TREASURER.id), false);
+
+  const foreignDelete = await request.delete(`/api/v1/gallery/${uploads.ADMIN.id}`)
+    .set(auth(createToken(users.MEMBER)));
+  assert.equal(foreignDelete.status, 403);
+
+  const ownDelete = await request.delete(`/api/v1/gallery/${uploads.MEMBER.id}`)
+    .set(auth(createToken(users.MEMBER)));
+  assert.equal(ownDelete.status, 200);
+
+  const adminDelete = await request.delete(`/api/v1/gallery/${uploads.SECRETARY.id}`)
+    .set(auth(createToken(users.ADMIN)));
+  assert.equal(adminDelete.status, 200);
+
+  const secretaryDelete = await request.delete(`/api/v1/gallery/${uploads.TREASURER.id}`)
+    .set(auth(createToken(users.SECRETARY)));
+  assert.equal(secretaryDelete.status, 200);
+});
+
+test("public registration rejects duplicates, invalid input and privileged role injection", async () => {
+  const valid = {
+    fullName: "Registration User",
+    email: "registration@test.local",
+    phone: "",
+    password: "StrongPassword1!",
+    confirmPassword: "StrongPassword1!"
+  };
+  const registration = await request.post("/api/v1/auth/register").send(valid);
+  assert.equal(registration.status, 201);
+  assert.equal(await Member.countDocuments({ linkedUserId: registration.body.data.user.id }), 1);
+  assert.equal((await request.post("/api/v1/auth/register").send(valid)).status, 409);
+  assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "invalid-email" })).status, 400);
+  assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "weak@test.local", password: "weak", confirmPassword: "weak" })).status, 400);
+  assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "injected@test.local", role: "ADMIN" })).status, 400);
+  assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "mismatch@test.local", confirmPassword: "DifferentPassword1!" })).status, 400);
+});
+
+test("ADMIN can promote and demote supported roles while unauthorized users cannot", async () => {
+  const admin = await User.create({
+    fullName: "Admin Actor",
+    email: "admin-actor@test.local",
+    passwordHash: "unused",
+    role: "ADMIN",
+    accountStatus: "ACTIVE"
+  });
+  const member = await User.create({
+    fullName: "Managed Member",
+    email: "managed-member@test.local",
+    passwordHash: "unused",
+    role: "MEMBER",
+    accountStatus: "ACTIVE"
+  });
+  const adminToken = createToken(admin);
+  const memberToken = createToken(member);
+  await Member.create({
+    fullName: "Managed Member",
+    membershipNumber: "BC-2027-9301",
+    phone: "+919876543299",
+    address: "Role update test address",
+    status: "ACTIVE",
+    linkedUserId: member._id,
+    joiningDate: new Date(),
+    createdBy: admin._id,
+    updatedBy: admin._id
+  });
+
+  const promote = await request.patch(`/api/v1/auth/accounts/${member._id}`)
+    .set(auth(adminToken))
+    .send({ role: "TREASURER" });
+  assert.equal(promote.status, 200);
+  assert.equal(promote.body.data.user.role, "TREASURER");
+  assert.equal((await User.findById(member._id)).role, "TREASURER");
+
+  const demote = await request.patch(`/api/v1/auth/accounts/${member._id}`)
+    .set(auth(adminToken))
+    .send({ role: "MEMBER" });
+  assert.equal(demote.status, 200);
+  assert.equal(demote.body.data.user.role, "MEMBER");
+
+  const byMemberRecordId = await request.patch(`/api/v1/auth/accounts/${await Member.findOne({ linkedUserId: member._id }).then((item) => item._id)}`)
+    .set(auth(adminToken))
+    .send({ role: "SECRETARY" });
+  assert.equal(byMemberRecordId.status, 200);
+  assert.equal(byMemberRecordId.body.data.user.role, "SECRETARY");
+  assert.equal((await Member.findById(await Member.findOne({ linkedUserId: member._id }).then((item) => item._id)).populate("linkedUserId", "role")).linkedUserId.role, "SECRETARY");
+
+  const crossAssign = await request.patch(`/api/v1/auth/accounts/${member._id}`)
+    .set(auth(adminToken))
+    .send({ role: "TREASURER" });
+  assert.equal(crossAssign.status, 200);
+  assert.equal(crossAssign.body.data.user.role, "TREASURER");
+
+  const freshMemberToken = createToken(await User.findById(member._id));
+  const unauthorized = await request.patch(`/api/v1/auth/accounts/${member._id}`)
+    .set(auth(freshMemberToken))
+    .send({ role: "SECRETARY" });
+  assert.equal(unauthorized.status, 403);
+
+  const selfDeactivation = await request.patch(`/api/v1/auth/accounts/${admin._id}`)
+    .set(auth(adminToken))
+    .send({ accountStatus: "INACTIVE" });
+  assert.equal(selfDeactivation.status, 403);
+});

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Task } from "../models/Task.js";
 import {
   getDashboardSummary,
   getMonthlyStatistics,
@@ -31,23 +32,54 @@ export async function summaryController(req, res, next) {
     };
 
     if (role === "TREASURER") {
-      return res.json({ success: true, data: { role, financial, pendingVerificationItems: summary.pendingVerificationItems } });
+      return res.json({ success: true, data: {
+        role,
+        financial,
+        totalVerifiedDonationsPaise: summary.totalVerifiedDonationsPaise,
+        todayVerifiedDonationsPaise: summary.todayVerifiedDonationsPaise,
+        pendingDonationCount: summary.pendingDonationCount,
+        numberOfDonors: summary.numberOfDonors,
+        pendingVerificationItems: summary.pendingVerificationItems
+      } });
     }
     if (role === "SECRETARY") {
+      const taskStats = {
+        activeTasks: await Task.countDocuments({ status: { $nin: ["COMPLETED", "CANCELLED"] } }),
+        pendingTasks: await Task.countDocuments({ status: "TODO" }),
+        inProgressTasks: await Task.countDocuments({ status: "IN_PROGRESS" }),
+        completedTasks: await Task.countDocuments({ status: "COMPLETED" }),
+        overdueTasks: await Task.countDocuments({ dueDate: { $ne: null, $lt: new Date() }, status: { $nin: ["COMPLETED", "CANCELLED"] } })
+      };
       return res.json({
         success: true,
         data: {
           role,
+          ...taskStats,
           registeredMembers: summary.registeredMembers,
+          totalMembers: summary.totalMembers,
+          activeMembers: summary.activeMembers,
+          inactiveMembers: summary.inactiveMembers,
+          newlyJoinedMembers: summary.newlyJoinedMembers,
+          roleDistribution: summary.roleDistribution,
           upcomingEvents: summary.upcomingEvents
         }
       });
     }
-    if (role === "MEMBER" || role === "VOLUNTEER") {
+    if (role === "MEMBER") {
+      const ownTasks = await Task.find({ assignedTo: req.user._id }).select("status dueDate");
+      const now = new Date();
+      const taskStats = {
+        activeTasks: ownTasks.filter((task) => !["COMPLETED", "CANCELLED"].includes(task.status)).length,
+        pendingTasks: ownTasks.filter((task) => task.status === "TODO").length,
+        inProgressTasks: ownTasks.filter((task) => task.status === "IN_PROGRESS").length,
+        completedTasks: ownTasks.filter((task) => task.status === "COMPLETED").length,
+        overdueTasks: ownTasks.filter((task) => task.dueDate && task.dueDate < now && !["COMPLETED", "CANCELLED"].includes(task.status)).length
+      };
       return res.json({
         success: true,
         data: {
           role,
+          ...taskStats,
           upcomingEvents: summary.upcomingEvents
         }
       });

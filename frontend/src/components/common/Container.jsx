@@ -1,4 +1,6 @@
-export function Container({ children, className = "", size = "xl" }) {
+import { forwardRef } from "react";
+
+export const Container = forwardRef(function Container({ children, className = "", size = "xl" }, ref) {
   const widths = {
     sm: "max-w-[var(--container-sm)]",
     md: "max-w-[var(--container-md)]",
@@ -7,8 +9,8 @@ export function Container({ children, className = "", size = "xl" }) {
   };
 
   return (
-    <div className={`mx-auto w-full px-4 sm:px-6 lg:px-8 ${widths[size]} ${className}`}>
+    <div ref={ref} className={`mx-auto w-full px-4 sm:px-6 lg:px-8 ${widths[size]} ${className}`}>
       {children}
     </div>
   );
-}
+});

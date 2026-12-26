@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
+import { ROLE_PERMISSIONS } from "../config/permissions.js";
 
-const roles = ["ADMIN", "TREASURER", "SECRETARY", "MEMBER", "VOLUNTEER"];
+const roles = ["ADMIN", "TREASURER", "SECRETARY", "MEMBER"];
 
 const userSchema = new mongoose.Schema(
   {
@@ -14,6 +15,8 @@ const userSchema = new mongoose.Schema(
       maxlength: 254
     },
     phone: { type: String, trim: true, maxlength: 20, default: null },
+    profilePhotoUrl: { type: String, trim: true, maxlength: 2048, default: null },
+    preferredLanguage: { type: String, enum: ["en", "or"], default: "en" },
     passwordHash: { type: String, required: true, select: false },
     role: { type: String, enum: roles, default: "MEMBER", required: true },
     accountStatus: { type: String, enum: ["ACTIVE", "INACTIVE", "LOCKED"], default: "ACTIVE", required: true },
@@ -30,15 +33,20 @@ const userSchema = new mongoose.Schema(
 userSchema.index({ role: 1, accountStatus: 1 });
 
 userSchema.methods.toSafeObject = function () {
+  const rolePermissions = ROLE_PERMISSIONS[this.role];
   return {
     id: this._id.toString(),
     fullName: this.fullName,
     email: this.email,
     phone: this.phone,
+    profilePhotoUrl: this.profilePhotoUrl || null,
+    preferredLanguage: this.preferredLanguage || "en",
     role: this.role,
     accountStatus: this.accountStatus,
     emailVerified: this.emailVerified,
-    lastLoginAt: this.lastLoginAt
+    permissions: rolePermissions === "*" ? ["*"] : [...rolePermissions],
+    lastLoginAt: this.lastLoginAt,
+    createdAt: this.createdAt
   };
 };
 

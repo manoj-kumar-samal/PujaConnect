@@ -4,7 +4,10 @@ import { z } from "zod";
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(5000),
-  MONGODB_URI: z.string().startsWith("mongodb+srv://").optional(),
+  MONGODB_URI: z.string().refine(
+    (value) => value.startsWith("mongodb+srv://") || value.startsWith("mongodb://"),
+    "MONGODB_URI must use mongodb:// or mongodb+srv://"
+  ).optional(),
   MONGODB_USERNAME: z.string().min(1),
   MONGODB_PASSWORD: z.string(),
   MONGODB_HOST: z
@@ -21,6 +24,7 @@ const envSchema = z.object({
   COOKIE_SECURE: z.enum(["true", "false"]).default("false"),
   COOKIE_SAME_SITE: z.enum(["lax", "strict", "none"]).default("lax"),
   PASSWORD_RESET_EXPIRES_MINUTES: z.coerce.number().int().positive().default(30),
+  EXPENSE_ALLOW_SELF_APPROVAL: z.enum(["true", "false"]).default("false"),
   ADMIN_SEED_EMAIL: z.string().email().optional(),
   ADMIN_SEED_PASSWORD: z.string().optional()
 });

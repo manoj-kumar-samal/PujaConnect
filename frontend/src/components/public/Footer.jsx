@@ -17,16 +17,15 @@ export function Footer() {
           </p>
         </div>
         <div>
-          <p className="mb-3 text-xs font-bold uppercase tracking-[0.16em] text-[#e6c06a]">Explore</p>
+          <p className="mb-3 text-xs font-bold uppercase tracking-[0.16em] text-[#e6c06a]">{t("public.footerExplore")}</p>
           <div className="grid gap-2 text-sm text-[#dcd5cc]">
             <Link href="/about">{t("nav.about")}</Link>
             <Link href="/events">{t("nav.events")}</Link>
-            <Link href="/programs">{t("nav.programs")}</Link>
             <Link href="/gallery">{t("nav.gallery")}</Link>
           </div>
         </div>
         <div>
-          <p className="mb-3 text-xs font-bold uppercase tracking-[0.16em] text-[#e6c06a]">Committee</p>
+          <p className="mb-3 text-xs font-bold uppercase tracking-[0.16em] text-[#e6c06a]">{t("public.footerCommittee")}</p>
           <div className="grid gap-2 text-sm text-[#dcd5cc]">
             <Link href="/announcements">{t("nav.announcements")}</Link>
             <Link href="/donate">{t("nav.donate")}</Link>
@@ -36,7 +35,7 @@ export function Footer() {
       </Container>
       <div className="border-t border-white/10">
         <Container className="py-5 text-xs text-[#bdb4aa]">
-          © {new Date().getFullYear()} Bajaranga Puja Committee. All rights reserved.
+          © {new Date().getFullYear()} Bajaranga Puja Committee. {t("public.rightsReserved")}
         </Container>
       </div>
     </footer>

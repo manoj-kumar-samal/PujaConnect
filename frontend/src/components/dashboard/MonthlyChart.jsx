@@ -1,4 +1,10 @@
-export function MonthlyChart({ months = [], title = "Monthly activity" }) {
+"use client";
+
+import { useLanguage } from "@/i18n/LanguageContext";
+
+export function MonthlyChart({ months = [], title = null }) {
+  const { t } = useLanguage();
+  title = title || (t("common.loading") === "Loading..." ? "Monthly activity" : "ମାସିକ କାର୍ଯ୍ୟକଳାପ");
   const data = Array.isArray(months) ? months : [];
   if (!data.length) {
     return (
@@ -14,9 +20,9 @@ export function MonthlyChart({ months = [], title = "Monthly activity" }) {
   const chartWidth = Math.max(data.length * 52, 260);
 
   return (
-    <section className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
+    <section className="min-w-0 max-w-full rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
       <h2 className="text-base font-bold">{title}</h2>
-      <div className="mt-5 overflow-x-auto">
+      <div className="mt-5 max-w-full overflow-x-auto">
         <svg width={chartWidth} height={chartHeight + 36} role="img" aria-label={title} className="min-w-full">
           {data.map((item, index) => {
             const groupWidth = chartWidth / data.length;
@@ -36,8 +42,8 @@ export function MonthlyChart({ months = [], title = "Monthly activity" }) {
         </svg>
       </div>
       <div className="mt-3 flex gap-5 text-xs text-[var(--color-muted)]">
-        <span><i className="mr-2 inline-block h-2 w-2 rounded-full bg-[var(--color-primary)]" />Verified donations</span>
-        <span><i className="mr-2 inline-block h-2 w-2 rounded-full bg-[var(--color-accent)]" />Approved expenses</span>
+        <span><i className="mr-2 inline-block h-2 w-2 rounded-full bg-[var(--color-primary)]" />{t("dashboard.cards.verifiedDonations")}</span>
+        <span><i className="mr-2 inline-block h-2 w-2 rounded-full bg-[var(--color-accent)]" />{t("dashboard.cards.approvedExpenses")}</span>
       </div>
     </section>
   );

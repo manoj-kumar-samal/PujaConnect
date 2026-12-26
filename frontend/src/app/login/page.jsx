@@ -7,9 +7,11 @@ import { AuthLayout } from "@/components/layout/AuthLayout";
 import { Input } from "@/components/common/Input";
 import { Button } from "@/components/common/Button";
 import { useAuth } from "@/context/AuthContext";
+import { useLanguage } from "@/i18n/LanguageContext";
 
 export default function LoginPage() {
   const { login } = useAuth();
+  const { t } = useLanguage();
   const router = useRouter();
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -22,37 +24,41 @@ export default function LoginPage() {
     const email = String(form.get("email") || "").trim();
     const password = String(form.get("password") || "");
     if (!email || !password) {
-      setError("Enter your email and password.");
+      setError(t("auth.enterCredentials"));
       return;
     }
 
     setLoading(true);
     try {
       await login(email, password);
-      router.push("/");
+      router.replace("/");
     } catch (requestError) {
-      setError(requestError.message);
+      setError(t("auth.loginError"));
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <AuthLayout title="Committee sign in">
+    <AuthLayout title={t("auth.signInTitle")}>
       <form onSubmit={handleSubmit} noValidate className="grid gap-5">
-        <Input label="Email address" id="login-email" name="email" type="email" autoComplete="email" />
+        <Input label={t("auth.emailAddress")} id="login-email" name="email" type="email" autoComplete="email" />
         <div>
           <div className="mb-2 flex items-center justify-between">
-            <label htmlFor="login-password" className="text-sm font-semibold">Password</label>
+            <label htmlFor="login-password" className="text-sm font-semibold">{t("auth.password")}</label>
             <button type="button" onClick={() => setShowPassword((value) => !value)} className="text-xs font-bold text-[var(--color-primary)]">
-              {showPassword ? "Hide" : "Show"}
+              {showPassword ? t("auth.hide") : t("auth.show")}
             </button>
           </div>
           <Input id="login-password" name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" />
         </div>
         {error && <p className="text-sm font-semibold text-[var(--color-error)]" role="alert">{error}</p>}
-        <Button type="submit" size="lg" disabled={loading}>{loading ? "Signing in..." : "Sign in"}</Button>
-        <Link href="/forgot-password" className="text-center text-sm font-bold text-[var(--color-primary)]">Forgot password?</Link>
+        <Button type="submit" size="lg" disabled={loading}>{loading ? t("auth.signingIn") : t("auth.signIn")}</Button>
+        <Link href="/forgot-password" className="text-center text-sm font-bold text-[var(--color-primary)]">{t("auth.forgotPassword")}</Link>
+        <p className="text-center text-sm text-[var(--color-muted)]">
+          {t("auth.noAccount")}{" "}
+          <Link href="/register" className="font-bold text-[var(--color-primary)]">{t("auth.registerNow")}</Link>
+        </p>
       </form>
     </AuthLayout>
   );

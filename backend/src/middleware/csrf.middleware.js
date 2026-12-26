@@ -15,6 +15,7 @@ export function ensureCsrfToken(req, res, next) {
 
   if (
     req.path === "/api/v1/auth/login" ||
+    req.path === "/api/v1/auth/register" ||
     req.path === "/api/v1/auth/logout" ||
     req.path === "/api/v1/auth/forgot-password" ||
     req.path === "/api/v1/auth/reset-password"

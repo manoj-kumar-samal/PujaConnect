@@ -2,6 +2,7 @@ import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import {
   loginController,
+  registerController,
   logoutController,
   meController,
   forgotPasswordController,
@@ -10,9 +11,14 @@ import {
   createAccountController,
   updateAccountController,
   listAccountsController,
-  listAuditLogsController
+  listAuditLogsController,
+  updateLanguagePreferenceController,
+  updateProfileController,
+  uploadProfilePhotoController,
+  removeProfilePhotoController
 } from "../controllers/auth.controller.js";
 import { authenticate, authorize } from "../middleware/auth.middleware.js";
+import multer from "multer";
 
 export const authRouter = Router();
 
@@ -24,6 +30,14 @@ const loginLimiter = rateLimit({
   message: { success: false, message: "Too many login attempts. Try again later." }
 });
 
+const registerLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: process.env.NODE_ENV === "test" ? 100 : 5,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { success: false, message: "Too many registration attempts. Try again later." }
+});
+
 const resetLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 5,
@@ -32,9 +46,19 @@ const resetLimiter = rateLimit({
   message: { success: false, message: "Too many password reset attempts. Try again later." }
 });
 
+const profileUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 }
+});
+
 authRouter.post("/login", loginLimiter, loginController);
+authRouter.post("/register", registerLimiter, registerController);
 authRouter.post("/logout", logoutController);
 authRouter.get("/me", authenticate, meController);
+authRouter.patch("/me/profile", authenticate, updateProfileController);
+authRouter.post("/me/profile-photo", authenticate, profileUpload.single("photo"), uploadProfilePhotoController);
+authRouter.delete("/me/profile-photo", authenticate, removeProfilePhotoController);
+authRouter.patch("/me/language", authenticate, updateLanguagePreferenceController);
 authRouter.post("/forgot-password", resetLimiter, forgotPasswordController);
 authRouter.post("/reset-password", resetLimiter, resetPasswordController);
 authRouter.post("/change-password", authenticate, changePasswordController);

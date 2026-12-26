@@ -1,16 +1,25 @@
 import crypto from "node:crypto";
 import { env } from "../config/env.js";
-import { User } from "../models/User.js";
+import { USER_ROLES, User } from "../models/User.js";
+import { Member } from "../models/Member.js";
 import { hashPassword, verifyPassword, validatePasswordStrength } from "../utils/password.js";
+import { generateMembershipNumber } from "./member.service.js";
 
 function normalizeEmail(email) {
   return String(email).trim().toLowerCase();
 }
 
+function normalizePhone(phone) {
+  if (!phone) return null;
+  let digits = String(phone).replace(/\D/g, "");
+  if (digits.length === 10) digits = `91${digits}`;
+  return digits ? `+${digits}` : null;
+}
+
 export async function login({ email, password }) {
   const user = await User.findOne({ email: normalizeEmail(email) }).select("+passwordHash");
   if (!user) return null;
-  if (user.accountStatus !== "ACTIVE") return null;
+  if (user.accountStatus !== "ACTIVE" || !USER_ROLES.includes(user.role)) return null;
 
   const valid = await verifyPassword(password, user.passwordHash);
   if (!valid) return null;
@@ -47,6 +56,80 @@ export async function createAuthorizedAccount({ fullName, email, phone, password
     role,
     passwordHash: await hashPassword(password)
   });
+}
+
+export async function registerPublicAccount({ fullName, email, phone, password }) {
+  if (!validatePasswordStrength(password)) {
+    const error = new Error("Password must be at least 12 characters and include uppercase, lowercase, number and symbol");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const normalizedEmail = normalizeEmail(email);
+  const normalizedPhone = normalizePhone(phone);
+  if (await User.exists({ email: normalizedEmail })) {
+    const error = new Error("An account with this email already exists");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  let user;
+  try {
+    user = await User.create({
+      fullName,
+      email: normalizedEmail,
+      phone: normalizedPhone,
+      role: "MEMBER",
+      accountStatus: "ACTIVE",
+      emailVerified: false,
+      passwordHash: await hashPassword(password)
+    });
+  } catch (error) {
+    if (error?.code === 11000) {
+      const duplicate = new Error("An account with this email already exists");
+      duplicate.statusCode = 409;
+      throw duplicate;
+    }
+    throw error;
+  }
+
+  try {
+    const identity = [{ email: normalizedEmail }];
+    if (normalizedPhone) identity.push({ phone: normalizedPhone });
+    const existingMember = await Member.findOne({ $or: identity });
+    if (existingMember) {
+      if (existingMember.linkedUserId && !existingMember.linkedUserId.equals(user._id)) {
+        const error = new Error("A member record with this email or phone is already linked to another account");
+        error.statusCode = 409;
+        throw error;
+      }
+      existingMember.linkedUserId = user._id;
+      await existingMember.save();
+    } else {
+      await Member.create({
+        fullName,
+        ...(normalizedPhone ? { phone: normalizedPhone } : {}),
+        email: normalizedEmail,
+        address: "Address pending",
+        status: "ACTIVE",
+        linkedUserId: user._id,
+        joiningDate: new Date(),
+        membershipNumber: await generateMembershipNumber(),
+        createdBy: user._id,
+        updatedBy: user._id
+      });
+    }
+  } catch (error) {
+    await User.deleteOne({ _id: user._id });
+    if (error?.code === 11000) {
+      const duplicate = new Error("A member record with this email or phone already exists");
+      duplicate.statusCode = 409;
+      throw duplicate;
+    }
+    throw error;
+  }
+
+  return user;
 }
 
 export async function requestPasswordReset(email) {
