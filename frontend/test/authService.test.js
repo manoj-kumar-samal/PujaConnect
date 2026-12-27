@@ -158,3 +158,32 @@ test("profile mutations and photo uploads send the CSRF cookie token", async () 
     restoreDocument();
   }
 });
+
+test("email verification posts directly without bootstrapping a CSRF cookie", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreDocument = installCookieJar();
+  const { verifyEmail } = await import("../src/services/authService.js");
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: { email: "member@example.test" } })
+    };
+  };
+
+  try {
+    const result = await verifyEmail("verification-token");
+    assert.deepEqual(result, { email: "member@example.test" });
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /\/auth\/verify-email$/);
+    assert.equal(requests[0].options.method, "POST");
+    assert.deepEqual(JSON.parse(requests[0].options.body), { token: "verification-token" });
+    assert.equal("X-CSRF-Token" in requests[0].options.headers, false);
+    assert.equal(requests[0].options.credentials, "include");
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreDocument();
+  }
+});

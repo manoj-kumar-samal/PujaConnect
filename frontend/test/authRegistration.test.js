@@ -13,6 +13,23 @@ test("registration validation accepts valid Member registration", () => {
   }), {});
 });
 
+test("registration validation requires mobile and allows optional email", () => {
+  assert.ok(validateRegistration({
+    fullName: "Test Member",
+    email: "",
+    phone: "",
+    password: "StrongPassword1!",
+    confirmPassword: "StrongPassword1!"
+  }).phone);
+  assert.deepEqual(validateRegistration({
+    fullName: "Test Member",
+    email: "",
+    phone: "9876543210",
+    password: "StrongPassword1!",
+    confirmPassword: "StrongPassword1!"
+  }), {});
+});
+
 test("registration validation rejects invalid email, weak password and mismatched confirmation", () => {
   const errors = validateRegistration({
     fullName: "T",

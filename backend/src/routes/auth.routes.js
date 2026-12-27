@@ -15,7 +15,12 @@ import {
   updateLanguagePreferenceController,
   updateProfileController,
   uploadProfilePhotoController,
-  removeProfilePhotoController
+  removeProfilePhotoController,
+  resendRegistrationOtpController,
+  verifyRegistrationOtpController,
+  updateEmailController,
+  resendEmailVerificationController,
+  verifyEmailController
 } from "../controllers/auth.controller.js";
 import { authenticate, authorize } from "../middleware/auth.middleware.js";
 import multer from "multer";
@@ -53,9 +58,14 @@ const profileUpload = multer({
 
 authRouter.post("/login", loginLimiter, loginController);
 authRouter.post("/register", registerLimiter, registerController);
+authRouter.post("/register/resend-otp", registerLimiter, resendRegistrationOtpController);
+authRouter.post("/register/verify-otp", registerLimiter, verifyRegistrationOtpController);
+authRouter.post("/verify-email", verifyEmailController);
 authRouter.post("/logout", logoutController);
 authRouter.get("/me", authenticate, meController);
 authRouter.patch("/me/profile", authenticate, updateProfileController);
+authRouter.patch("/me/email", authenticate, updateEmailController);
+authRouter.post("/me/email/resend-verification", authenticate, resendEmailVerificationController);
 authRouter.post("/me/profile-photo", authenticate, profileUpload.single("photo"), uploadProfilePhotoController);
 authRouter.delete("/me/profile-photo", authenticate, removeProfilePhotoController);
 authRouter.patch("/me/language", authenticate, updateLanguagePreferenceController);

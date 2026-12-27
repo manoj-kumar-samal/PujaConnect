@@ -21,16 +21,16 @@ export default function LoginPage() {
     event.preventDefault();
     setError("");
     const form = new FormData(event.currentTarget);
-    const email = String(form.get("email") || "").trim();
+    const identifier = String(form.get("identifier") || "").trim();
     const password = String(form.get("password") || "");
-    if (!email || !password) {
+    if (!identifier || !password) {
       setError(t("auth.enterCredentials"));
       return;
     }
 
     setLoading(true);
     try {
-      await login(email, password);
+      await login(identifier, password);
       router.replace("/");
     } catch (requestError) {
       setError(t("auth.loginError"));
@@ -42,7 +42,7 @@ export default function LoginPage() {
   return (
     <AuthLayout title={t("auth.signInTitle")}>
       <form onSubmit={handleSubmit} noValidate className="grid gap-5">
-        <Input label={t("auth.emailAddress")} id="login-email" name="email" type="email" autoComplete="email" />
+        <Input label="Email or mobile number" id="login-identifier" name="identifier" type="text" autoComplete="username" />
         <div>
           <div className="mb-2 flex items-center justify-between">
             <label htmlFor="login-password" className="text-sm font-semibold">{t("auth.password")}</label>

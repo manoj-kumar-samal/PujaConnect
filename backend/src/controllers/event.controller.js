@@ -137,7 +137,7 @@ export async function createEvent(req, res, next) {
     }
     if (!event) throw new Error("Unable to create event after identifier conflicts");
     await recordEventTaskAudit(req.user, "EVENT_CREATED", "Event", event);
-    await generateEventNotifications(event, req.user._id, event.status === "PUBLISHED" ? "EVENT_PUBLISHED" : "EVENT_CREATED");
+    if (event.status === "PUBLISHED") await generateEventNotifications(event, req.user._id, "EVENT_PUBLISHED");
     res.status(201).json({ success: true, data: { event: serialize(event) } });
   } catch (error) { next(error); }
 }
@@ -175,8 +175,8 @@ export async function changeEventStatus(req, res, next) {
     await event.save();
     const action = input.status === "PUBLISHED" ? "EVENT_PUBLISHED" : input.status === "CANCELLED" ? "EVENT_CANCELLED" : "EVENT_UPDATED";
     await recordEventTaskAudit(req.user, action, "Event", event, { beforeStatus: before, afterStatus: event.status });
-    if (input.status === "PUBLISHED") {
-      await generateEventNotifications(event, req.user._id, "EVENT_PUBLISHED");
+    if (input.status === "PUBLISHED" || (input.status === "CANCELLED" && before === "PUBLISHED")) {
+      await generateEventNotifications(event, req.user._id, input.status === "PUBLISHED" ? "EVENT_PUBLISHED" : "EVENT_CANCELLED");
     }
     res.json({ success: true, data: { event: serialize(event) } });
   } catch (error) { next(error); }
@@ -194,6 +194,7 @@ export async function deleteEvent(req, res, next) {
     event.updatedBy = req.user._id;
     await event.save();
     await recordEventTaskAudit(req.user, "EVENT_CANCELLED", "Event", event, { beforeStatus, afterStatus: "CANCELLED" });
+    if (beforeStatus === "PUBLISHED") await generateEventNotifications(event, req.user._id, "EVENT_CANCELLED");
     res.json({ success: true, data: { event: serialize(event) } });
   } catch (error) { next(error); }
 }

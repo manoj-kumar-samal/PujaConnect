@@ -19,6 +19,9 @@ export function ensureCsrfToken(req, res, next) {
     req.path === "/api/v1/auth/register" ||
     req.path === "/api/v1/auth/forgot-password" ||
     req.path === "/api/v1/auth/reset-password"
+    || req.path === "/api/v1/auth/register/resend-otp"
+    || req.path === "/api/v1/auth/register/verify-otp"
+    || req.path === "/api/v1/auth/verify-email"
   ) {
     return next();
   }

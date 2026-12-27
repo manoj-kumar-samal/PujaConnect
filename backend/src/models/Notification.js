@@ -10,7 +10,19 @@ export const NOTIFICATION_TYPES = [
   "TASK_REASSIGNED",
   "TASK_UPDATED",
   "TASK_STATUS_CHANGED",
-  "TASK_COMPLETED"
+  "TASK_COMPLETED",
+  "GALLERY_UPLOAD_SUBMITTED",
+  "GALLERY_UPLOAD_APPROVED",
+  "GALLERY_UPLOAD_REJECTED",
+  "DONATION_SUBMITTED",
+  "DONATION_VERIFIED",
+  "DONATION_REJECTED",
+  "EXPENSE_CREATED",
+  "EXPENSE_PAYMENT_RECORDED",
+  "EXPENSE_FINANCIAL_CORRECTION",
+  "EXPENSE_DELETED",
+  "USER_ROLE_CHANGED",
+  "USER_ACCOUNT_STATUS_CHANGED"
 ];
 
 const notificationSchema = new mongoose.Schema(
@@ -20,7 +32,7 @@ const notificationSchema = new mongoose.Schema(
     type: { type: String, enum: NOTIFICATION_TYPES, required: true },
     title: { type: String, required: true, trim: true, maxlength: 180 },
     message: { type: String, required: true, trim: true, maxlength: 1000 },
-    relatedEntityType: { type: String, enum: ["Announcement", "Event", "Task"], required: true },
+    relatedEntityType: { type: String, enum: ["Announcement", "Event", "Task", "GalleryUpload", "Donation", "Expense", "User"], required: true },
     relatedEntityId: { type: mongoose.Schema.Types.ObjectId, required: true },
     actionUrl: { type: String, required: true, maxlength: 500 },
     isRead: { type: Boolean, default: false, required: true },

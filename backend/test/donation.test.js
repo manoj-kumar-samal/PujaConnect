@@ -21,6 +21,7 @@ let secretaryToken;
 
 const { User } = await import("../src/models/User.js");
 const { Donation } = await import("../src/models/Donation.js");
+const { Notification } = await import("../src/models/Notification.js");
 const { createToken } = await import("../src/middleware/auth.middleware.js");
 
 async function createUser(role, suffix) {
@@ -116,6 +117,29 @@ test("ADMIN and TREASURER can verify, reject, and prevent duplicate verification
     .set(auth(adminToken)).send({ reason: "Payment not received" });
   assert.equal(rejected.status, 200);
   assert.equal(rejected.body.data.donation.paymentStatus, "REJECTED");
+});
+
+test("donation submission notifies financial users and decisions notify the linked donor", async () => {
+  const donor = await User.findOne({ role: "MEMBER" });
+  const created = await request.post("/api/v1/donations")
+    .set(auth(treasurerToken))
+    .send({
+      donorName: "Linked Donor",
+      donorUserId: donor._id.toString(),
+      amountPaise: 25000,
+      paymentMethod: "CASH",
+      donationDate: "2027-02-10"
+    });
+  assert.equal(created.status, 201);
+  const donationId = created.body.data.donation.id;
+  assert.equal(await Notification.countDocuments({ relatedEntityId: donationId, type: "DONATION_SUBMITTED" }), 1);
+  assert.equal(await Notification.countDocuments({ relatedEntityId: donationId, recipient: donor._id, type: "DONATION_SUBMITTED" }), 0);
+
+  const verified = await request.patch(`/api/v1/donations/${donationId}/verify`).set(auth(adminToken)).send({});
+  assert.equal(verified.status, 200);
+  const donorNotice = await Notification.findOne({ relatedEntityId: donationId, recipient: donor._id, type: "DONATION_VERIFIED" });
+  assert.ok(donorNotice);
+  assert.equal(donorNotice.actionUrl, "/dashboard/notifications");
 });
 
 test("SECRETARY can view donations but cannot create, edit or verify", async () => {

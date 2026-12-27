@@ -5,7 +5,7 @@ import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { useAuth } from "@/context/AuthContext";
 import { apiMediaUrl } from "@/services/apiClient";
-import { changePassword } from "@/services/authService";
+import { changePassword, updateMyEmail, resendEmailVerification } from "@/services/authService";
 import { Input } from "@/components/common/Input";
 import { Button } from "@/components/common/Button";
 
@@ -18,9 +18,13 @@ function SettingsContent() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [email, setEmail] = useState("");
 
   useEffect(() => {
-    if (user) setProfile({ fullName: user.fullName || "", phone: user.phone || "" });
+    if (user) {
+      setProfile({ fullName: user.fullName || "", phone: user.phone || "" });
+      setEmail(user.email || "");
+    }
   }, [user]);
 
   function selectPhoto(event) {
@@ -58,6 +62,35 @@ function SettingsContent() {
       setPreview("");
       setMessage("Profile photo removed.");
     } catch (requestError) { setError(requestError.message); } finally { setSaving(false); }
+  }
+
+  async function saveEmail(event) {
+    event.preventDefault();
+    setSaving(true); setError(""); setMessage("");
+    try {
+      const result = await updateMyEmail(email);
+      setMessage(result.developmentVerificationToken
+        ? `Verification link token (development): ${result.developmentVerificationToken}`
+        : "Verification email requested.");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function resendEmail() {
+    setSaving(true); setError(""); setMessage("");
+    try {
+      const result = await resendEmailVerification();
+      setMessage(result.developmentVerificationToken
+        ? `Verification link token (development): ${result.developmentVerificationToken}`
+        : "Verification email requested.");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function savePassword(event) {
@@ -110,8 +143,21 @@ function SettingsContent() {
         <form onSubmit={saveProfileDetails} className="mt-4 grid gap-4 sm:grid-cols-2">
           <Input label="Full name" value={profile.fullName} onChange={(event) => setProfile((current) => ({ ...current, fullName: event.target.value }))} required />
           <Input label="Phone" value={profile.phone} onChange={(event) => setProfile((current) => ({ ...current, phone: event.target.value }))} />
-          <div className="sm:col-span-2"><Input label="Email" value={user?.email || ""} readOnly /></div>
           <div className="sm:col-span-2"><Button type="submit" disabled={saving}>Save profile</Button></div>
+        </form>
+      </section>
+
+      <section className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
+        <h2 className="font-bold">Email verification</h2>
+        <form onSubmit={saveEmail} className="mt-4 grid gap-4">
+          <Input label="Email (optional)" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+          <p className="text-xs text-[var(--color-muted)]">
+            Status: {user?.emailStatus || "NOT_PROVIDED"} {user?.emailVerified ? "(verified)" : ""}
+          </p>
+          <div className="flex gap-2">
+            <Button type="submit" size="sm" disabled={saving}>Save email</Button>
+            {email && !user?.emailVerified && <Button type="button" size="sm" variant="secondary" disabled={saving} onClick={resendEmail}>Resend verification</Button>}
+          </div>
         </form>
       </section>
 

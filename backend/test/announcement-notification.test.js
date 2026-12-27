@@ -152,16 +152,16 @@ test("publishing sends one notification per eligible audience and repeated publi
   assert.equal(created.status, 201);
   const first = await request.patch(`/api/v1/announcements/${created.body.data.announcement.id}/publish`).set(auth(adminToken)).send({});
   assert.equal(first.status, 200);
-  assert.equal(first.body.data.notifications.eligibleRecipients, 5);
-  assert.equal(first.body.data.notifications.notificationsCreated, 5);
+  assert.equal(first.body.data.notifications.eligibleRecipients, 2);
+  assert.equal(first.body.data.notifications.notificationsCreated, 2);
   const second = await request.patch(`/api/v1/announcements/${created.body.data.announcement.id}/publish`).set(auth(secretaryToken)).send({});
   assert.equal(second.status, 200);
-  assert.equal(second.body.data.notifications.eligibleRecipients, 5);
+  assert.equal(second.body.data.notifications.eligibleRecipients, 2);
   assert.equal(second.body.data.notifications.notificationsCreated, 0);
 
   const memberList = await request.get("/api/v1/notifications").set(auth(memberToken));
   assert.equal(memberList.status, 200);
-  assert.equal(memberList.body.data.notifications.length >= 2, true);
+  assert.equal(memberList.body.data.notifications.length >= 1, true);
 });
 
 test("announcement notifications use actual publishing sender and active recipients", async () => {
@@ -175,8 +175,9 @@ test("announcement notifications use actual publishing sender and active recipie
   const Notification = mongoose.model("Notification");
   const records = await Notification.find({ relatedEntityId: created.body.data.announcement.id, type: "ANNOUNCEMENT_PUBLISHED" });
   assert.equal(records.every((item) => item.sender.toString() === admin._id.toString()), true);
-  assert.equal(records.length, 5);
-  assert.equal(new Set(records.map((item) => item.recipient.toString())).size, 5);
+  assert.equal(records.length, 2);
+  assert.equal(new Set(records.map((item) => item.recipient.toString())).size, 2);
+  assert.equal(records.every((item) => item.actionUrl === `/dashboard/announcements/visible/${created.body.data.announcement.id}`), true);
   const memberUnread = await request.get("/api/v1/notifications/unread-count").set(auth(memberToken));
   assert.equal(memberUnread.body.data.unreadCount >= 1, true);
 });

@@ -16,8 +16,6 @@ const memberSchema = new mongoose.Schema(
     phone: {
       type: String,
       required: false,
-      unique: true,
-      sparse: true,
       set: normalizePhone,
       trim: true,
       validate: {
@@ -29,8 +27,6 @@ const memberSchema = new mongoose.Schema(
       type: String,
       lowercase: true,
       trim: true,
-      unique: true,
-      sparse: true,
       maxlength: 254,
       default: null,
       set: (value) => value?.trim() || null
@@ -46,11 +42,13 @@ const memberSchema = new mongoose.Schema(
         message: "Profile photo URL must use HTTPS or an uploaded profile path"
       }
     },
+    profilePhotoProvider: { type: String, enum: ["LOCAL", "CLOUDINARY"], default: null },
+    profilePhotoPublicId: { type: String, trim: true, maxlength: 500, default: null },
     gender: { type: String, enum: ["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY", null], default: null },
     dateOfBirth: { type: Date, default: null },
     joiningDate: { type: Date, required: true, default: Date.now },
     status: { type: String, enum: MEMBERSHIP_STATUSES, default: "ACTIVE", required: true },
-    linkedUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", unique: true, sparse: true, default: null },
+    linkedUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     emergencyContactName: { type: String, trim: true, maxlength: 100, default: null },
     emergencyContactPhone: {
       type: String,
@@ -71,5 +69,8 @@ const memberSchema = new mongoose.Schema(
 
 memberSchema.index({ status: 1, joiningDate: -1 });
 memberSchema.index({ fullName: "text", membershipNumber: "text", phone: "text" });
+memberSchema.index({ phone: 1 }, { unique: true, partialFilterExpression: { phone: { $type: "string" } } });
+memberSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { email: { $type: "string" } } });
+memberSchema.index({ linkedUserId: 1 }, { unique: true, partialFilterExpression: { linkedUserId: { $type: "objectId" } } });
 
 export const Member = mongoose.model("Member", memberSchema);

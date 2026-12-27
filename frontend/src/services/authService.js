@@ -22,7 +22,7 @@ export function clearSessionMarker() {
 }
 
 async function request(path, options = {}) {
-  const headers = { "Content-Type": "application/json", ...(options.headers || {}), ...await csrfHeaders(options.method) };
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}), ...await csrfHeaders(options.method, path) };
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
     headers,
@@ -38,10 +38,12 @@ async function request(path, options = {}) {
   return payload;
 }
 
-export async function login(email, password) {
+export async function login(identifier, password) {
   const payload = await request("/auth/login", {
     method: "POST",
-    body: JSON.stringify({ email, password })
+    body: JSON.stringify(identifier.includes("@")
+      ? { email: identifier, password }
+      : { identifier, password })
   });
   setSessionMarker();
   return payload.data.user;
@@ -52,8 +54,48 @@ export async function register({ fullName, email, phone, password, confirmPasswo
     method: "POST",
     body: JSON.stringify({ fullName, email, phone, password, confirmPassword })
   });
+  return payload.data;
+}
+
+export async function resendRegistrationOtp(phone) {
+  const payload = await request("/auth/register/resend-otp", {
+    method: "POST",
+    body: JSON.stringify({ phone })
+  });
+  return payload.data;
+}
+
+export async function verifyRegistrationOtp(phone, otp) {
+  const payload = await request("/auth/register/verify-otp", {
+    method: "POST",
+    body: JSON.stringify({ phone, otp })
+  });
   setSessionMarker();
   return payload.data.user;
+}
+
+export async function updateMyEmail(email) {
+  const payload = await request("/auth/me/email", {
+    method: "PATCH",
+    body: JSON.stringify({ email })
+  });
+  return payload.data;
+}
+
+export async function resendEmailVerification() {
+  const payload = await request("/auth/me/email/resend-verification", {
+    method: "POST",
+    body: JSON.stringify({})
+  });
+  return payload.data;
+}
+
+export async function verifyEmail(token) {
+  const payload = await request("/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify({ token })
+  });
+  return payload.data;
 }
 
 export async function logout() {

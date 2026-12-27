@@ -11,10 +11,12 @@ function readCsrfToken() {
   return cookie ? decodeURIComponent(cookie.slice("pujaconnect_csrf=".length)) : null;
 }
 
-export async function csrfHeaders(method) {
-  if (!MUTATION_METHODS.has((method || "GET").toUpperCase()) || typeof document === "undefined") {
+export async function csrfHeaders(method, path) {
+  const normalizedMethod = (method || "GET").toUpperCase();
+  if (!MUTATION_METHODS.has(normalizedMethod) || typeof document === "undefined") {
     return {};
   }
+  if (normalizedMethod === "POST" && path === "/auth/verify-email") return {};
 
   let token = readCsrfToken();
   if (!token) {

@@ -5,13 +5,24 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import supertest from "supertest";
 import fs from "node:fs/promises";
 import path from "node:path";
+import crypto from "node:crypto";
 
 process.env.NODE_ENV = "test";
+process.env.EMAIL_PROVIDER = "disabled";
 process.env.JWT_SECRET = "test-secret-that-is-at-least-32-characters-long";
 process.env.MONGODB_USERNAME = "test";
 process.env.MONGODB_PASSWORD = "test";
 process.env.MONGODB_HOST = "test.mongodb.net";
 process.env.MONGODB_DATABASE = "test";
+process.env.SMS_PROVIDER = "msg91";
+process.env.MSG91_AUTH_KEY = "test-auth-key";
+process.env.MSG91_NOTIFICATION_FLOW_ID = "test-notification-flow";
+process.env.MSG91_OTP_FLOW_ID = "test-otp-flow";
+process.env.OTP_HASH_SECRET = "test-otp-secret-that-is-at-least-32-characters";
+globalThis.fetch = async (url, options) => ({
+  ok: true,
+  json: async () => ({ request_id: `test-request-${String(url).length}` })
+});
 
 let mongod;
 let request;
@@ -25,11 +36,22 @@ function auth(token) {
   };
 }
 
+async function completeRegistration(request, registration, otp = "123456") {
+  const normalizedPhone = `+91${String(registration.phone).replace(/\D/g, "").slice(-10)}`;
+  const challenge = await RegistrationChallenge.findOne({ purpose: "REGISTRATION", phone: normalizedPhone });
+  challenge.otpHash = crypto.createHmac("sha256", process.env.OTP_HASH_SECRET).update(otp).digest("hex");
+  await challenge.save();
+  return request.post("/api/v1/auth/register/verify-otp").send({ phone: registration.phone, otp });
+}
+
 const { User } = await import("../src/models/User.js");
 const { Member } = await import("../src/models/Member.js");
+const { Notification } = await import("../src/models/Notification.js");
+const { EmailVerification } = await import("../src/models/EmailVerification.js");
 const { getDashboardSummary } = await import("../src/services/dashboard.service.js");
 const { hashPassword } = await import("../src/utils/password.js");
 const { createToken } = await import("../src/middleware/auth.middleware.js");
+const { RegistrationChallenge } = await import("../src/models/RegistrationChallenge.js");
 
 before(async () => {
   mongod = await MongoMemoryServer.create({ binary: { version: "7.0.24" } });
@@ -128,6 +150,8 @@ test("all four roles can update and protect their own profile and password", asy
       email: `${role.toLowerCase()}-settings@test.local`,
       passwordHash,
       role,
+      phone: "+919700000009",
+      phoneVerified: true,
       accountStatus: "ACTIVE"
     });
     const token = createToken(user);
@@ -137,6 +161,7 @@ test("all four roles can update and protect their own profile and password", asy
     assert.equal(profile.status, 200);
     assert.equal(profile.body.data.user.fullName, `${role} Updated`);
     assert.equal(profile.body.data.user.role, role);
+    assert.equal(profile.body.data.user.phoneVerified, false);
 
     const password = await request.post("/api/v1/auth/change-password")
       .set(auth(token))
@@ -272,12 +297,18 @@ test("public registration creates only MEMBER accounts and supports login", asyn
     password: "StrongPassword1!",
     confirmPassword: "StrongPassword1!"
   });
-  assert.equal(registration.status, 201);
-  assert.equal(registration.body.data.user.role, "MEMBER");
-  assert.equal(registration.body.data.user.accountStatus, "ACTIVE");
-  assert.equal(registration.body.data.user.emailVerified, false);
-  assert.equal("passwordHash" in registration.body.data.user, false);
-  assert.equal(await Member.countDocuments({ linkedUserId: registration.body.data.user.id }), 1);
+  assert.equal(registration.status, 202);
+  const verified = await completeRegistration(request, {
+    phone: "9876543210"
+  });
+  assert.equal(verified.status, 201);
+  const registeredUser = verified.body.data.user;
+  assert.equal(registeredUser.role, "MEMBER");
+  assert.equal(registeredUser.accountStatus, "ACTIVE");
+  assert.equal(registeredUser.emailVerified, false);
+  assert.equal("passwordHash" in registeredUser, false);
+  assert.equal(await Member.countDocuments({ linkedUserId: registeredUser.id }), 1);
+  assert.ok(await EmailVerification.exists({ userId: registeredUser.id, email: "public-member@test.local" }));
 
   const admin = await User.create({
     fullName: "Members Admin",
@@ -516,6 +547,15 @@ test("dashboard total members matches the registered-member definition", async (
 });
 
 test("gallery uploads enforce role permissions and public approval", async () => {
+  const unauthorizedUpload = await request.post("/api/v1/gallery")
+    .set("Cookie", "pujaconnect_csrf=test-token")
+    .set("X-CSRF-Token", "test-token")
+    .attach("file", Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"), {
+      filename: "unauthorized.png",
+      contentType: "image/png"
+    });
+  assert.equal(unauthorizedUpload.status, 401);
+
   const passwordHash = await hashPassword("StrongPassword1!");
   const users = {};
   for (const role of ["ADMIN", "SECRETARY", "TREASURER", "MEMBER"]) {
@@ -529,10 +569,11 @@ test("gallery uploads enforce role permissions and public approval", async () =>
   }
 
   const uploads = {};
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
   for (const role of ["ADMIN", "SECRETARY", "TREASURER", "MEMBER"]) {
     const response = await request.post("/api/v1/gallery")
       .set(auth(createToken(users[role])))
-      .attach("file", Buffer.from("gallery-test"), {
+      .attach("file", png, {
         filename: `${role.toLowerCase()}.png`,
         contentType: "image/png"
       });
@@ -547,8 +588,12 @@ test("gallery uploads enforce role permissions and public approval", async () =>
     const list = await request.get("/api/v1/gallery")
       .set(auth(createToken(users[role])));
     assert.equal(list.status, 200);
-    assert.equal(list.body.data.uploads.length, 4);
+    assert.equal(list.body.data.uploads.length, ["ADMIN", "SECRETARY"].includes(role) ? 4 : 1);
   }
+
+  assert.equal((await request.get(uploads.MEMBER.fileUrl)).status, 401);
+  assert.equal((await request.get(uploads.MEMBER.fileUrl).set(auth(createToken(users.MEMBER)))).status, 200);
+  assert.equal((await request.get(uploads.MEMBER.fileUrl).set(auth(createToken(users.TREASURER)))).status, 403);
 
   const invalidType = await request.post("/api/v1/gallery")
     .set(auth(createToken(users.MEMBER)))
@@ -576,12 +621,27 @@ test("gallery uploads enforce role permissions and public approval", async () =>
     .send({ status: "APPROVED" });
   assert.equal(approved.status, 200);
   assert.equal(approved.body.data.upload.status, "APPROVED");
+  assert.equal(approved.body.data.upload.reviewedById, users.SECRETARY._id.toString());
+  assert.ok(approved.body.data.upload.reviewedAt);
+  assert.equal((await request.get(uploads.MEMBER.fileUrl)).status, 200);
+  assert.equal(await Notification.countDocuments({
+    recipient: users.MEMBER._id,
+    type: "GALLERY_UPLOAD_APPROVED",
+    relatedEntityId: uploads.MEMBER.id
+  }), 1);
 
   const rejected = await request.patch(`/api/v1/gallery/${uploads.TREASURER.id}/status`)
     .set(auth(createToken(users.ADMIN)))
     .send({ status: "REJECTED", rejectionReason: "Test rejection" });
   assert.equal(rejected.status, 200);
   assert.equal(rejected.body.data.upload.status, "REJECTED");
+  assert.equal(rejected.body.data.upload.reviewedById, users.ADMIN._id.toString());
+  assert.equal(rejected.body.data.upload.rejectionReason, "Test rejection");
+  assert.equal(await Notification.countDocuments({
+    recipient: users.TREASURER._id,
+    type: "GALLERY_UPLOAD_REJECTED",
+    relatedEntityId: uploads.TREASURER.id
+  }), 1);
 
   const publicGallery = await request.get("/api/v1/gallery/public");
   assert.equal(publicGallery.status, 200);
@@ -605,17 +665,82 @@ test("gallery uploads enforce role permissions and public approval", async () =>
   assert.equal(secretaryDelete.status, 200);
 });
 
+test("gallery batches return per-file outcomes and deduplicate reviewer notices", async () => {
+  const passwordHash = await hashPassword("StrongPassword1!");
+  const admin = await User.create({
+    fullName: "Gallery Admin",
+    email: "gallery-admin@test.local",
+    passwordHash,
+    role: "ADMIN"
+  });
+  const secretary = await User.create({
+    fullName: "Gallery Secretary",
+    email: "gallery-secretary@test.local",
+    passwordHash,
+    role: "SECRETARY"
+  });
+  const member = await User.create({
+    fullName: "Gallery Member",
+    email: "gallery-member@test.local",
+    passwordHash,
+    role: "MEMBER"
+  });
+  const batchId = "d1f6bca8-8769-48b5-a3a1-a3cbfc3c60d1";
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+  const webm = Buffer.from("1a45dfa300000000", "hex");
+
+  const batch = await request.post("/api/v1/gallery")
+    .set(auth(createToken(member)))
+    .field("batchId", batchId)
+    .attach("files", png, { filename: "one.png", contentType: "image/png" })
+    .attach("files", webm, { filename: "two.webm", contentType: "video/webm" })
+    .attach("files", Buffer.from("not an image"), { filename: "bad.jpg", contentType: "image/jpeg" });
+
+  assert.equal(batch.status, 201);
+  assert.deepEqual(batch.body.data.results.map((result) => result.success), [true, true, false]);
+  assert.equal(batch.body.data.uploads.length, 2);
+  assert.equal(batch.body.data.uploads[0].status, "PENDING");
+  assert.equal(batch.body.data.uploads[1].mediaType, "VIDEO");
+  assert.equal(batch.body.data.uploads.every((item) => item.batchId === batchId), true);
+  uploadedPaths.push(...batch.body.data.uploads.map((item) => path.join(process.cwd(), "uploads", item.fileUrl.split("/").pop())));
+  assert.equal(await Notification.countDocuments({ recipient: admin._id, type: "GALLERY_UPLOAD_SUBMITTED" }), 1);
+  assert.equal(await Notification.countDocuments({ recipient: secretary._id, type: "GALLERY_UPLOAD_SUBMITTED" }), 1);
+
+  const repeated = await request.post("/api/v1/gallery")
+    .set(auth(createToken(member)))
+    .field("batchId", batchId)
+    .attach("files", png, { filename: "three.png", contentType: "image/png" });
+  assert.equal(repeated.status, 409);
+  assert.equal(await Notification.countDocuments({ recipient: admin._id, type: "GALLERY_UPLOAD_SUBMITTED" }), 1);
+  assert.equal(await Notification.countDocuments({ recipient: secretary._id, type: "GALLERY_UPLOAD_SUBMITTED" }), 1);
+
+  const invalid = await request.post("/api/v1/gallery")
+    .set(auth(createToken(member)))
+    .attach("files", Buffer.from("spoofed"), { filename: "spoofed.png", contentType: "image/png" });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.data.results[0].success, false);
+
+  let overLimitRequest = request.post("/api/v1/gallery").set(auth(createToken(member)));
+  for (let index = 0; index < 11; index += 1) {
+    overLimitRequest = overLimitRequest.attach("files", png, { filename: `file-${index}.png`, contentType: "image/png" });
+  }
+  const overLimit = await overLimitRequest;
+  assert.equal(overLimit.status, 400);
+});
+
 test("public registration rejects duplicates, invalid input and privileged role injection", async () => {
   const valid = {
     fullName: "Registration User",
     email: "registration@test.local",
-    phone: "",
+    phone: "9876543211",
     password: "StrongPassword1!",
     confirmPassword: "StrongPassword1!"
   };
   const registration = await request.post("/api/v1/auth/register").send(valid);
-  assert.equal(registration.status, 201);
-  assert.equal(await Member.countDocuments({ linkedUserId: registration.body.data.user.id }), 1);
+  assert.equal(registration.status, 202);
+  const verified = await completeRegistration(request, valid);
+  assert.equal(verified.status, 201);
+  assert.equal(await Member.countDocuments({ linkedUserId: verified.body.data.user.id }), 1);
   assert.equal((await request.post("/api/v1/auth/register").send(valid)).status, 409);
   assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "invalid-email" })).status, 400);
   assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "weak@test.local", password: "weak", confirmPassword: "weak" })).status, 400);
@@ -677,6 +802,9 @@ test("ADMIN can promote and demote supported roles while unauthorized users cann
     .send({ role: "TREASURER" });
   assert.equal(crossAssign.status, 200);
   assert.equal(crossAssign.body.data.user.role, "TREASURER");
+  const roleNotices = await Notification.find({ recipient: member._id, type: "USER_ROLE_CHANGED" });
+  assert.equal(roleNotices.length, 4);
+  assert.equal(roleNotices.some((notice) => notice.message.includes("TREASURER")), true);
 
   const freshMemberToken = createToken(await User.findById(member._id));
   const unauthorized = await request.patch(`/api/v1/auth/accounts/${member._id}`)

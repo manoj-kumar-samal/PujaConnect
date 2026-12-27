@@ -1,19 +1,29 @@
 import { z } from "zod";
 import mongoose from "mongoose";
-import fs from "node:fs/promises";
-import path from "node:path";
-import crypto from "node:crypto";
 import { env } from "../config/env.js";
 import { createToken } from "../middleware/auth.middleware.js";
-import { login, requestPasswordReset, resetPassword, changePassword, createAuthorizedAccount, registerPublicAccount } from "../services/auth.service.js";
+import {
+  login,
+  requestPasswordReset,
+  resetPassword,
+  changePassword,
+  createAuthorizedAccount,
+  registerPublicAccount,
+  resendRegistrationOtp,
+  verifyRegistrationOtp
+} from "../services/auth.service.js";
 import { USER_ROLES, User } from "../models/User.js";
 import { AuditLog } from "../models/AuditLog.js";
 import { Member } from "../models/Member.js";
+import { createNotificationSafely } from "../services/notification.service.js";
+import { requestEmailVerification, verifyEmailToken } from "../services/email.service.js";
+import { uploadMediaToStorage, deleteMediaFromStorage } from "../services/media.service.js";
 
 const loginSchema = z.object({
-  email: z.string().email().trim().toLowerCase(),
+  identifier: z.string().trim().min(3).max(254).optional(),
+  email: z.string().email().trim().toLowerCase().optional(),
   password: z.string().min(1).max(128)
-});
+}).strict().refine((input) => input.identifier || input.email, "Email or mobile number is required");
 const resetSchema = z.object({
   token: z.string().min(32).max(128),
   password: z.string().min(12).max(128)
@@ -36,8 +46,8 @@ const createSchema = z.object({
 const phoneSchema = z.string().trim().min(10).max(20).regex(/^\+?[0-9][0-9\s()-]*$/, "Invalid phone number");
 const registerSchema = z.object({
   fullName: z.string().trim().min(2).max(100),
-  email: z.string().email().trim().toLowerCase(),
-  phone: z.union([phoneSchema, z.literal("")]).optional().transform((value) => value || null),
+  email: z.union([z.string().email().trim().toLowerCase(), z.literal("")]).optional().transform((value) => value || null),
+  phone: phoneSchema,
   password: z.string().min(1).max(128),
   confirmPassword: z.string().min(1).max(128)
 }).strict().refine((input) => input.password === input.confirmPassword, {
@@ -86,14 +96,46 @@ export async function loginController(req, res, next) {
 export async function registerController(req, res, next) {
   try {
     const input = validate(registerSchema, req.body);
-    const user = await registerPublicAccount(input);
+    const challenge = await registerPublicAccount(input);
+    res.status(202).json({ success: true, message: "OTP sent", data: challenge });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function resendRegistrationOtpController(req, res, next) {
+  try {
+    const input = validate(z.object({ phone: phoneSchema }), req.body);
+    const result = await resendRegistrationOtp(input);
+    res.json({ success: true, message: "OTP sent", data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function verifyRegistrationOtpController(req, res, next) {
+  try {
+    const input = validate(z.object({ phone: phoneSchema, otp: z.string().regex(/^\d{6}$/) }), req.body);
+    const user = await verifyRegistrationOtp(input);
+    if (user.email) {
+      try {
+        await requestEmailVerification(user._id, user.email);
+      } catch (error) {
+        const code = typeof error?.code === "string" && /^[A-Z0-9_]+$/.test(error.code)
+          ? error.code
+          : "EMAIL_VERIFICATION_ERROR";
+        console.error("Could not prepare registration email verification:", { code });
+      }
+    }
     await AuditLog.create({
       action: "USER_PUBLIC_REGISTRATION",
       actorId: user._id,
       targetId: user._id,
-      details: { role: "MEMBER", accountStatus: user.accountStatus, emailVerified: user.emailVerified },
+      details: { role: "MEMBER", accountStatus: user.accountStatus, phoneVerified: true, emailVerified: user.emailVerified },
       ipAddress: req.ip
     });
+    const token = createToken(user);
+    setAuthCookie(res, token);
     res.status(201).json({ success: true, data: { user: user.toSafeObject() } });
   } catch (error) {
     next(error);
@@ -127,7 +169,11 @@ export async function updateProfileController(req, res, next) {
     }).strict().refine((value) => Object.keys(value).length > 0, "At least one profile field is required"), req.body);
 
     if (input.fullName !== undefined) req.user.fullName = input.fullName;
-    if (input.phone !== undefined) req.user.phone = input.phone;
+    if (input.phone !== undefined) {
+      req.user.phone = input.phone;
+      req.user.phoneVerified = false;
+    }
+
     if (input.profilePhotoUrl !== undefined) req.user.profilePhotoUrl = input.profilePhotoUrl;
     await req.user.save();
 
@@ -140,6 +186,73 @@ export async function updateProfileController(req, res, next) {
       await linkedMember.save();
     }
     res.json({ success: true, message: "Profile updated", data: { user: req.user.toSafeObject() } });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateEmailController(req, res, next) {
+  try {
+    const input = validate(z.object({
+      email: z.union([z.string().email().trim().toLowerCase(), z.literal("")]).transform((value) => value || null)
+    }).strict(), req.body);
+    if (!input.email) {
+      req.user.email = null;
+      req.user.emailVerified = false;
+      await req.user.save();
+      await Member.updateOne(
+        { linkedUserId: req.user._id },
+        { $set: { email: null, updatedBy: req.user._id } }
+      );
+      return res.json({ success: true, message: "Email removed", data: { user: req.user.toSafeObject() } });
+    }
+    if (input.email !== req.user.email && await User.exists({ email: input.email, _id: { $ne: req.user._id }, emailVerified: true })) {
+      const error = new Error("This email address is already verified by another account");
+      error.statusCode = 409;
+      throw error;
+    }
+    const developmentToken = await requestEmailVerification(req.user._id, input.email);
+    const user = await User.findById(req.user._id);
+    await Member.updateOne(
+      { linkedUserId: req.user._id },
+      { $set: { email: input.email, updatedBy: req.user._id } }
+    );
+    res.json({
+      success: true,
+      message: "Email verification requested",
+      data: {
+        user: user.toSafeObject(),
+        ...(env.NODE_ENV !== "production" && developmentToken ? { developmentVerificationToken: developmentToken } : {})
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function resendEmailVerificationController(req, res, next) {
+  try {
+    if (!req.user.email) {
+      const error = new Error("No email address is configured");
+      error.statusCode = 400;
+      throw error;
+    }
+    const developmentToken = await requestEmailVerification(req.user._id, req.user.email);
+    res.json({
+      success: true,
+      message: "Email verification requested",
+      data: env.NODE_ENV !== "production" && developmentToken ? { developmentVerificationToken: developmentToken } : {}
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function verifyEmailController(req, res, next) {
+  try {
+    const input = validate(z.object({ token: z.string().min(32).max(128) }), req.body);
+    const email = await verifyEmailToken(input.token);
+    res.json({ success: true, message: "Email verified", data: { email } });
   } catch (error) {
     next(error);
   }
@@ -169,23 +282,30 @@ export async function uploadProfilePhotoController(req, res, next) {
       "image/webp": ".webp"
     };
     const extension = extensionByMimeType[req.file.mimetype];
-    const directory = path.join(process.cwd(), "uploads", "profiles");
-    const fileName = `${req.user._id.toString()}-${Date.now()}-${crypto.randomBytes(8).toString("hex")}${extension}`;
-    await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(directory, fileName), req.file.buffer);
-
-    const oldUrl = req.user.profilePhotoUrl;
-    req.user.profilePhotoUrl = `/uploads/profiles/${fileName}`;
+    const oldMedia = {
+      provider: req.user.profilePhotoProvider,
+      providerPublicId: req.user.profilePhotoPublicId,
+      url: req.user.profilePhotoUrl
+    };
+    const stored = await uploadMediaToStorage({
+      buffer: req.file.buffer,
+      fileName: `${req.user._id.toString()}${extension}`,
+      mimeType: req.file.mimetype,
+      folder: "profiles"
+    });
+    req.user.profilePhotoUrl = stored.url;
+    req.user.profilePhotoProvider = stored.provider;
+    req.user.profilePhotoPublicId = stored.providerPublicId;
     await req.user.save();
     const linkedMember = await Member.findOne({ linkedUserId: req.user._id });
     if (linkedMember) {
       linkedMember.profilePhotoUrl = req.user.profilePhotoUrl;
+      linkedMember.profilePhotoProvider = stored.provider;
+      linkedMember.profilePhotoPublicId = stored.providerPublicId;
       linkedMember.updatedBy = req.user._id;
       await linkedMember.save();
     }
-    if (oldUrl?.startsWith("/uploads/profiles/")) {
-      await fs.unlink(path.join(process.cwd(), oldUrl.replace(/^\//, ""))).catch(() => {});
-    }
+    if (oldMedia.url) await deleteMediaFromStorage(oldMedia).catch(() => {});
     res.json({ success: true, message: "Profile photo updated", data: { user: req.user.toSafeObject() } });
   } catch (error) {
     next(error);
@@ -194,18 +314,24 @@ export async function uploadProfilePhotoController(req, res, next) {
 
 export async function removeProfilePhotoController(req, res, next) {
   try {
-    const oldUrl = req.user.profilePhotoUrl;
+    const oldMedia = {
+      provider: req.user.profilePhotoProvider,
+      providerPublicId: req.user.profilePhotoPublicId,
+      url: req.user.profilePhotoUrl
+    };
     req.user.profilePhotoUrl = null;
+    req.user.profilePhotoProvider = null;
+    req.user.profilePhotoPublicId = null;
     await req.user.save();
     const linkedMember = await Member.findOne({ linkedUserId: req.user._id });
     if (linkedMember) {
       linkedMember.profilePhotoUrl = null;
+      linkedMember.profilePhotoProvider = null;
+      linkedMember.profilePhotoPublicId = null;
       linkedMember.updatedBy = req.user._id;
       await linkedMember.save();
     }
-    if (oldUrl?.startsWith("/uploads/profiles/")) {
-      await fs.unlink(path.join(process.cwd(), oldUrl.replace(/^\//, ""))).catch(() => {});
-    }
+    if (oldMedia.url) await deleteMediaFromStorage(oldMedia).catch(() => {});
     res.json({ success: true, message: "Profile photo removed", data: { user: req.user.toSafeObject() } });
   } catch (error) {
     next(error);
@@ -385,6 +511,24 @@ export async function updateAccountController(req, res, next) {
       },
       ipAddress: req.ip
     });
+
+    if (roleUpdate || before.accountStatus !== persistedTarget.accountStatus) {
+      const changedRole = roleUpdate ? `Your role is now ${persistedTarget.role}.` : "";
+      const changedStatus = before.accountStatus !== persistedTarget.accountStatus
+        ? `Your account status is now ${persistedTarget.accountStatus.toLowerCase()}.`
+        : "";
+      await createNotificationSafely({
+        senderId: req.user._id,
+        recipientId: persistedTarget._id,
+        type: roleUpdate ? "USER_ROLE_CHANGED" : "USER_ACCOUNT_STATUS_CHANGED",
+        title: roleUpdate ? "Committee role updated" : "Account access updated",
+        message: [changedRole, changedStatus].filter(Boolean).join(" "),
+        relatedEntityType: "User",
+        relatedEntityId: persistedTarget._id,
+        actionUrl: "/dashboard/notifications",
+        dedupeKey: `user-account-change:${persistedTarget._id.toString()}:${persistedTarget.tokenVersion}`
+      });
+    }
 
     res.json({ success: true, data: { user: persistedTarget.toSafeObject() } });
   } catch (error) {

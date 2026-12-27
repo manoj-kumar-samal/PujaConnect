@@ -1,10 +1,11 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import crypto from "node:crypto";
 import mongoose from "mongoose";
 import { z } from "zod";
-
-const UPLOAD_DIRECTORY = path.join(process.cwd(), "uploads");
+import { User } from "../models/User.js";
+import { createNotification } from "../services/notification.service.js";
+import { inspectGalleryFile } from "../utils/galleryUpload.js";
+import { uploadMediaToStorage, deleteMediaFromStorage } from "../services/media.service.js";
+import { AuditLog } from "../models/AuditLog.js";
 
 function collection() {
   return mongoose.connection.db.collection("gallery_uploads");
@@ -24,7 +25,10 @@ function serialize(item) {
     createdAt: item.createdAt,
     approvedAt: item.approvedAt || null,
     rejectedAt: item.rejectedAt || null,
-    rejectionReason: item.rejectionReason || null
+    rejectionReason: item.rejectionReason || null,
+    reviewedById: (item.approvedBy || item.rejectedBy)?.toString() || null,
+    reviewedAt: item.approvedAt || item.rejectedAt || null,
+    batchId: item.batchId || null
   };
 }
 
@@ -34,40 +38,111 @@ function canManageAll(req) {
 
 export async function uploadGalleryFile(req, res, next) {
   try {
-    if (!req.file) {
+    const files = [...(req.files?.file || []), ...(req.files?.files || [])];
+    if (!files.length) {
       const error = new Error("A photo or video file is required");
       error.statusCode = 400;
       throw error;
     }
-    const extension = path.extname(req.file.originalname).toLowerCase() || ".bin";
-    const storedName = `${Date.now()}-${crypto.randomBytes(12).toString("hex")}${extension}`;
-    const storedPath = path.join(UPLOAD_DIRECTORY, storedName);
-    await fs.mkdir(UPLOAD_DIRECTORY, { recursive: true });
-    await fs.writeFile(storedPath, req.file.buffer);
-
-    const item = {
-      fileName: req.file.originalname,
-      storedName,
-      fileUrl: `/uploads/${storedName}`,
-      mimeType: req.file.mimetype,
-      mediaType: req.file.mimetype.startsWith("video/") ? "VIDEO" : "PHOTO",
-      size: req.file.size,
-      status: "PENDING",
-      uploaderId: req.user._id,
-      uploaderName: req.user.fullName,
-      createdAt: new Date(),
-      approvedAt: null,
-      rejectedAt: null,
-      rejectionReason: null
-    };
-    try {
-      const result = await collection().insertOne(item);
-      res.status(201).json({ success: true, data: { upload: serialize({ ...item, _id: result.insertedId }) } });
-    } catch (error) {
-      await fs.unlink(storedPath).catch(() => {});
+    const parsedBatchId = z.string().uuid().optional().safeParse(req.body?.batchId);
+    if (!parsedBatchId.success) {
+      const error = new Error("Invalid upload batch identifier");
+      error.statusCode = 400;
       throw error;
     }
+    const batchId = parsedBatchId.data || crypto.randomUUID();
+    const previousBatch = await collection().findOne({ batchId, uploaderId: req.user._id });
+    if (previousBatch) return res.status(409).json({ success: false, message: "This gallery batch was already submitted" });
+    const results = [];
+    const savedUploads = [];
+
+    for (const [index, file] of files.entries()) {
+      const inspected = inspectGalleryFile(file);
+      if (inspected.error) {
+        results.push({ index, fileName: file.originalname, success: false, message: inspected.error });
+        continue;
+      }
+
+      try {
+        const stored = await uploadMediaToStorage({
+          buffer: file.buffer,
+          fileName: inspected.fileName,
+          mimeType: inspected.mimeType,
+          folder: "gallery"
+        });
+        const item = {
+          fileName: inspected.fileName,
+          storedName: stored.providerPublicId,
+          fileUrl: stored.url,
+          provider: stored.provider,
+          providerPublicId: stored.providerPublicId,
+          mimeType: inspected.mimeType,
+          mediaType: inspected.mimeType.startsWith("video/") ? "VIDEO" : "PHOTO",
+          size: file.size,
+          status: "PENDING",
+          uploaderId: req.user._id,
+          uploaderName: req.user.fullName,
+          batchId,
+          createdAt: new Date(),
+          approvedAt: null,
+          rejectedAt: null,
+          rejectionReason: null
+        };
+        const inserted = await collection().insertOne(item);
+        const upload = serialize({ ...item, _id: inserted.insertedId });
+        savedUploads.push({ ...item, _id: inserted.insertedId });
+        results.push({ index, fileName: item.fileName, success: true, upload });
+      } catch (error) {
+        console.error("Failed to save a gallery upload:", error);
+        results.push({ index, fileName: inspected.fileName, success: false, message: "This file could not be saved" });
+      }
+    }
+
+    if (savedUploads.length) {
+      await notifyGalleryReviewers(savedUploads, req.user._id, batchId);
+    }
+
+    const statusCode = savedUploads.length ? 201 : 400;
+    res.status(statusCode).json({
+      success: savedUploads.length > 0,
+      data: {
+        batchId,
+        uploads: savedUploads.map(serialize),
+        results,
+        ...(savedUploads.length === 1 ? { upload: serialize(savedUploads[0]) } : {})
+      }
+    });
   } catch (error) { next(error); }
+}
+
+async function notifyGalleryReviewers(uploads, senderId, batchId) {
+  try {
+    const reviewers = await User.find({
+      role: { $in: ["ADMIN", "SECRETARY"] },
+      accountStatus: "ACTIVE"
+    }).select("_id");
+    const firstUpload = uploads[0];
+
+    await Promise.all(reviewers.map(async (reviewer) => {
+      try {
+        await createNotification({
+          senderId,
+          recipientId: reviewer._id,
+          type: "GALLERY_UPLOAD_SUBMITTED",
+          title: "Gallery uploads awaiting review",
+          message: `${uploads.length} new gallery ${uploads.length === 1 ? "file is" : "files are"} awaiting approval.`,
+          relatedEntityType: "GalleryUpload",
+          relatedEntityId: firstUpload._id,
+          actionUrl: "/dashboard/gallery?status=PENDING",
+          dedupeKey: `gallery-upload:${senderId.toString()}:${batchId}:${reviewer._id.toString()}`
+        });
+      } catch (error) {
+        console.error("Failed to create a gallery reviewer notification:", error);
+      }
+    }));
+  } catch (error) {
+    console.error("Failed to load gallery reviewers for notification:", error);
+  }
 }
 
 export async function listGallery(req, res, next) {
@@ -82,7 +157,16 @@ export async function listGallery(req, res, next) {
       error.statusCode = 400;
       throw error;
     }
-    const filter = query.data.status ? { status: query.data.status } : {};
+    let filter;
+    if (canManageAll(req)) {
+      filter = query.data.status ? { status: query.data.status } : {};
+    } else if (query.data.status && query.data.status !== "APPROVED") {
+      filter = { status: query.data.status, uploaderId: req.user._id };
+    } else if (query.data.status === "APPROVED") {
+      filter = { status: "APPROVED" };
+    } else {
+      filter = { $or: [{ status: "APPROVED" }, { uploaderId: req.user._id }] };
+    }
     const [items, total] = await Promise.all([
       collection().find(filter).sort({ createdAt: -1 }).skip((query.data.page - 1) * query.data.limit).limit(query.data.limit).toArray(),
       collection().countDocuments(filter)
@@ -99,7 +183,7 @@ export async function listGallery(req, res, next) {
 
 export async function publicGallery(req, res, next) {
   try {
-    const items = await collection().find({ status: "APPROVED" }).sort({ approvedAt: -1, createdAt: -1 }).limit(100).toArray();
+    const items = await collection().find({ status: "APPROVED" }).sort({ approvedAt: -1, createdAt: -1 }).toArray();
     res.json({ success: true, data: { uploads: items.map(serialize) } });
   } catch (error) { next(error); }
 }
@@ -120,9 +204,39 @@ export async function moderateGalleryUpload(req, res, next) {
     if (!item) return res.status(404).json({ success: false, message: "Pending upload not found" });
     const now = new Date();
     const update = input.data.status === "APPROVED"
-      ? { status: "APPROVED", approvedAt: now, approvedBy: req.user._id, rejectedAt: null, rejectionReason: null }
-      : { status: "REJECTED", rejectedAt: now, rejectedBy: req.user._id, approvedAt: null, rejectionReason: input.data.rejectionReason || null };
-    await collection().updateOne({ _id: item._id }, { $set: update });
+      ? { status: "APPROVED", approvedAt: now, approvedBy: req.user._id, rejectedAt: null, rejectedBy: null, rejectionReason: null }
+      : { status: "REJECTED", rejectedAt: now, rejectedBy: req.user._id, approvedAt: null, approvedBy: null, rejectionReason: input.data.rejectionReason || null };
+    const updated = await collection().updateOne({ _id: item._id, status: "PENDING" }, { $set: update });
+    if (updated.matchedCount !== 1) return res.status(409).json({ success: false, message: "This upload has already been reviewed" });
+    await AuditLog.create({
+      action: input.data.status === "APPROVED" ? "GALLERY_UPLOAD_APPROVED" : "GALLERY_UPLOAD_REJECTED",
+      actorId: req.user._id,
+      targetId: item.uploaderId,
+      details: {
+        galleryUploadId: item._id.toString(),
+        fileName: item.fileName,
+        status: input.data.status,
+        rejectionReason: input.data.rejectionReason || null
+      },
+      ipAddress: req.ip
+    });
+    try {
+      await createNotification({
+        senderId: req.user._id,
+        recipientId: item.uploaderId,
+        type: input.data.status === "APPROVED" ? "GALLERY_UPLOAD_APPROVED" : "GALLERY_UPLOAD_REJECTED",
+        title: input.data.status === "APPROVED" ? "Gallery upload approved" : "Gallery upload rejected",
+        message: input.data.status === "APPROVED"
+          ? `${item.fileName} was approved for the public gallery.`
+          : `${item.fileName} was rejected${input.data.rejectionReason ? `: ${input.data.rejectionReason}` : "."}`,
+        relatedEntityType: "GalleryUpload",
+        relatedEntityId: item._id,
+        actionUrl: "/dashboard/gallery",
+        dedupeKey: `gallery-decision:${item._id.toString()}:${input.data.status}`
+      });
+    } catch (error) {
+      console.error("Failed to create a gallery uploader notification:", error);
+    }
     res.json({ success: true, data: { upload: serialize({ ...item, ...update }) } });
   } catch (error) { next(error); }
 }
@@ -136,7 +250,7 @@ export async function deleteGalleryUpload(req, res, next) {
       return res.status(403).json({ success: false, message: "You can only delete your own uploads" });
     }
     await collection().deleteOne({ _id: item._id });
-    await fs.unlink(path.join(UPLOAD_DIRECTORY, item.storedName)).catch(() => {});
+    await deleteMediaFromStorage(item).catch((error) => console.error("Failed to delete gallery media:", error.message));
     res.json({ success: true, message: "Upload deleted" });
   } catch (error) { next(error); }
 }

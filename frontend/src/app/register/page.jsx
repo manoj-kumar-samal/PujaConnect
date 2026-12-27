@@ -5,7 +5,7 @@ import Link from "next/link";
 import { AuthLayout } from "@/components/layout/AuthLayout";
 import { Input } from "@/components/common/Input";
 import { Button } from "@/components/common/Button";
-import { register } from "@/services/authService";
+import { register, resendRegistrationOtp, verifyRegistrationOtp } from "@/services/authService";
 import { useLanguage } from "@/i18n/LanguageContext";
 import { validateRegistration } from "@/utils/authValidation";
 
@@ -26,6 +26,9 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [serverError, setServerError] = useState("");
   const [success, setSuccess] = useState(false);
+  const [otpStep, setOtpStep] = useState(false);
+  const [otp, setOtp] = useState("");
+  const [otpError, setOtpError] = useState("");
 
   function updateField(event) {
     const { name, value } = event.target;
@@ -43,9 +46,35 @@ export default function RegisterPage() {
     setLoading(true);
     try {
       await register(form);
-      setSuccess(true);
+      setOtpStep(true);
     } catch (requestError) {
       setServerError(requestError.message ? tUi(requestError.message) : t("auth.registrationError"));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleVerifyOtp(event) {
+    event.preventDefault();
+    setOtpError("");
+    setLoading(true);
+    try {
+      await verifyRegistrationOtp(form.phone, otp);
+      setSuccess(true);
+    } catch (requestError) {
+      setOtpError(requestError.message || t("auth.registrationError"));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleResendOtp() {
+    setOtpError("");
+    setLoading(true);
+    try {
+      await resendRegistrationOtp(form.phone);
+    } catch (requestError) {
+      setOtpError(requestError.message || t("auth.registrationError"));
     } finally {
       setLoading(false);
     }
@@ -62,12 +91,28 @@ export default function RegisterPage() {
     );
   }
 
+  if (otpStep) {
+    return (
+      <AuthLayout title="Verify your mobile number">
+        <form onSubmit={handleVerifyOtp} noValidate className="grid gap-5">
+          <p className="text-sm leading-6 text-[var(--color-muted)]">
+            Enter the 6-digit OTP sent to {form.phone}. It expires after 5 minutes.
+          </p>
+          <Input label="Mobile OTP" id="register-otp" name="otp" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" required />
+          {otpError && <p className="text-sm font-semibold text-[var(--color-error)]" role="alert">{otpError}</p>}
+          <Button type="submit" size="lg" disabled={loading || otp.length !== 6}>{loading ? "Verifying..." : "Verify and create account"}</Button>
+          <button type="button" onClick={handleResendOtp} disabled={loading} className="text-sm font-bold text-[var(--color-primary)]">Resend OTP</button>
+        </form>
+      </AuthLayout>
+    );
+  }
+
   return (
     <AuthLayout title={t("auth.registerTitle")}>
       <form onSubmit={handleSubmit} noValidate className="grid gap-5">
         <Input label={t("auth.fullName")} id="register-full-name" name="fullName" value={form.fullName} onChange={updateField} autoComplete="name" error={fieldErrors.fullName} />
-        <Input label={t("auth.emailAddress")} id="register-email" name="email" type="email" value={form.email} onChange={updateField} autoComplete="email" error={fieldErrors.email} />
-        <Input label={t("auth.phoneOptional")} id="register-phone" name="phone" type="tel" value={form.phone} onChange={updateField} autoComplete="tel" error={fieldErrors.phone} />
+        <Input label={`${t("auth.emailAddress")} (optional)`} id="register-email" name="email" type="email" value={form.email} onChange={updateField} autoComplete="email" error={fieldErrors.email} />
+        <Input label="Mobile number" id="register-phone" name="phone" type="tel" value={form.phone} onChange={updateField} autoComplete="tel" error={fieldErrors.phone} />
         <div>
           <div className="mb-2 flex items-center justify-between">
             <label htmlFor="register-password" className="text-sm font-semibold">{t("auth.password")}</label>

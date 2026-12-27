@@ -12,8 +12,9 @@ import { Button } from "@/components/common/Button";
 import { localizedText } from "@/i18n/localizedText";
 import { eventService } from "@/services/eventTaskService";
 import { announcementService } from "@/services/announcementNotificationService";
-import { galleryService, galleryMediaUrl } from "@/services/galleryService";
+import { galleryService } from "@/services/galleryService";
 import { apiMediaUrl } from "@/services/apiClient";
+import { GalleryCarousel } from "@/components/public/GalleryCarousel";
 import { memberService } from "@/services/memberService";
 import { formatDate } from "@/utils/format";
 
@@ -257,16 +258,7 @@ export function HomePageContent() {
             <SectionHeading eyebrow={tUi("Gallery")} title={tUi("Festival gallery")} description={t("public.galleryDescription")} />
             <Link href="/gallery" className="hidden font-bold text-[var(--color-primary)] sm:block">{t("common.viewGallery")} →</Link>
           </div>
-          <div className="mt-8 grid grid-cols-2 gap-3 md:grid-cols-4">
-            {gallery.map((item) => (
-              <div key={item.id} className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)]">
-                {item.mediaType === "VIDEO"
-                  ? <video src={galleryMediaUrl(item.fileUrl)} muted className="aspect-[4/3] w-full object-cover" />
-                  : <img src={galleryMediaUrl(item.fileUrl)} alt={item.fileName} className="aspect-[4/3] w-full object-cover" />}
-                <p className="p-3 text-xs font-semibold text-[var(--color-muted)]">{item.fileName}</p>
-              </div>
-            ))}
-          </div>
+          {gallery.length > 0 && <div className="mt-8"><GalleryCarousel items={gallery} tUi={tUi} /></div>}
           {!error && gallery.length === 0 && <p className="mt-8 text-[var(--color-muted)]">{tUi("No gallery images")}</p>}
         </Container>
       </section>

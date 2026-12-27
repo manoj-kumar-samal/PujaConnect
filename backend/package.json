@@ -7,6 +7,7 @@
     "start": "node src/server.js",
     "seed:admin": "node src/scripts/seed-admin.js",
     "migration:remove-membership-category": "node src/scripts/remove-membership-category.js",
+    "migration:remove-login-accounts": "node src/scripts/remove-login-accounts.js",
     "test": "node --test --test-concurrency=1 test/*.test.js"
   },
   "dependencies": {
@@ -20,6 +21,7 @@
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.0.1",
     "multer": "^2.5.0",
+    "nodemailer": "^11.4.1",
     "pujaconnect": "file:..",
     "zod": "^4.1.13"
   },

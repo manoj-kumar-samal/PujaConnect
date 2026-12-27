@@ -6,7 +6,7 @@ import { User } from "../models/User.js";
 import { Member } from "../models/Member.js";
 import { AuditLog } from "../models/AuditLog.js";
 import { generateTaskNumber, recordEventTaskAudit } from "../services/eventTask.service.js";
-import { createNotification } from "../services/notification.service.js";
+import { createNotificationSafely } from "../services/notification.service.js";
 
 function validate(schema, body) {
   const result = schema.safeParse(body);
@@ -38,7 +38,7 @@ async function notifyTaskRecipients(task, actorId, type) {
   recipientIds.delete(actorId.toString());
   const recipients = await User.find({ _id: { $in: [...recipientIds] }, accountStatus: "ACTIVE" }).select("_id");
   for (const recipient of recipients) {
-    await createNotification({
+    await createNotificationSafely({
       senderId: actorId,
       recipientId: recipient._id,
       type,
@@ -157,7 +157,7 @@ export async function createTask(req, res, next) {
     if (assignedTo.length) {
       await recordEventTaskAudit(req.user, "TASK_ASSIGNED", "Task", task, { assignedTo });
       for (const recipientId of assignedTo) {
-        await createNotification({
+        await createNotificationSafely({
           senderId: req.user._id,
           recipientId,
           type: "TASK_ASSIGNED",
@@ -250,7 +250,7 @@ export async function assignTask(req, res, next) {
     await recordEventTaskAudit(req.user, action, "Task", task, { before: before, after: assignedTo });
     for (const recipientId of assignedTo) {
       if (!before.includes(recipientId)) {
-        await createNotification({
+        await createNotificationSafely({
           senderId: req.user._id,
           recipientId,
           type: "TASK_REASSIGNED",

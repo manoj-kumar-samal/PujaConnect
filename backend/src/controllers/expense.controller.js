@@ -4,6 +4,7 @@ import { Expense, EXPENSE_PAYMENT_METHODS, EXPENSE_PAYMENT_STATUSES } from "../m
 import { Vendor } from "../models/Vendor.js";
 import { AuditLog } from "../models/AuditLog.js";
 import { generateExpenseNumber, recordExpenseAudit } from "../services/expense.service.js";
+import { notifyFinancialUsers } from "../services/notification.service.js";
 
 const createSchema = z.object({
   title: z.string().trim().min(2).max(150),
@@ -157,6 +158,15 @@ export async function createExpense(req, res, next) {
     }
     if (!expense) throw new Error("Unable to create expense after identifier conflicts");
     await recordExpenseAudit(req.user, "EXPENSE_CREATED", expense, { amountPaise: expense.amountPaise, category: expense.category });
+    await notifyFinancialUsers({
+      senderId: req.user._id,
+      type: "EXPENSE_CREATED",
+      title: "Expense recorded",
+      message: `${expense.expenseNumber}: ${expense.title}, ${(expense.amountPaise / 100).toFixed(2)} INR.`,
+      relatedEntityId: expense._id,
+      actionUrl: `/dashboard/expenses/${expense._id}`,
+      dedupeKey: `expense-created:${expense._id.toString()}`
+    });
     res.status(201).json({ success: true, data: { expense: serialize(expense) } });
   } catch (error) { next(duplicateError(error)); }
 }
@@ -187,6 +197,15 @@ export async function updateExpense(req, res, next) {
     await expense.save();
     if (before.amountPaise !== expense.amountPaise) {
       await recordExpenseAudit(req.user, "EXPENSE_FINANCIAL_CORRECTION", expense, { beforeAmountPaise: before.amountPaise, afterAmountPaise: expense.amountPaise, reason: input.correctionReason });
+      await notifyFinancialUsers({
+        senderId: req.user._id,
+        type: "EXPENSE_FINANCIAL_CORRECTION",
+        title: "Expense amount corrected",
+        message: `${expense.expenseNumber} amount changed to ${(expense.amountPaise / 100).toFixed(2)} INR.`,
+        relatedEntityId: expense._id,
+        actionUrl: `/dashboard/expenses/${expense._id}`,
+        dedupeKey: `expense-correction:${expense._id.toString()}:${expense.updatedAt.toISOString()}`
+      });
     } else {
       await recordExpenseAudit(req.user, "EXPENSE_UPDATED", expense, { updatedFields: Object.keys(input).filter((key) => key !== "correctionReason") });
     }
@@ -207,6 +226,15 @@ export async function deleteExpense(req, res, next) {
       targetId: expense._id,
       details: { entityType: "Expense", expenseNumber: expense.expenseNumber },
       ipAddress: req.ip
+    });
+    await notifyFinancialUsers({
+      senderId: req.user._id,
+      type: "EXPENSE_DELETED",
+      title: "Expense removed",
+      message: `Expense ${expense.expenseNumber} was removed.`,
+      relatedEntityId: expense._id,
+      actionUrl: "/dashboard/expenses",
+      dedupeKey: `expense-deleted:${expense._id.toString()}`
     });
     res.json({ success: true, message: "Expense deleted" });
   } catch (error) { next(error); }
@@ -247,6 +275,15 @@ export async function recordExpensePayment(req, res, next) {
     );
     if (!updated) return res.status(409).json({ success: false, message: "Expense changed concurrently. Reload and retry." });
     await recordExpenseAudit(req.user, "EXPENSE_PAYMENT_RECORDED", updated, { amountPaise: input.amountPaise, paymentMethod: input.paymentMethod, paymentStatus });
+    await notifyFinancialUsers({
+      senderId: req.user._id,
+      type: "EXPENSE_PAYMENT_RECORDED",
+      title: "Expense payment recorded",
+      message: `${updated.expenseNumber}: ${(input.amountPaise / 100).toFixed(2)} INR recorded; status ${paymentStatus.toLowerCase().replace("_", " ")}.`,
+      relatedEntityId: updated._id,
+      actionUrl: `/dashboard/expenses/${updated._id}`,
+      dedupeKey: `expense-payment:${updated._id.toString()}:${input.idempotencyKey}`
+    });
     res.json({ success: true, data: { expense: serialize(updated) } });
   } catch (error) { next(error); }
 }

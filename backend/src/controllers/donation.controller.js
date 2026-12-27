@@ -1,8 +1,10 @@
 import { z } from "zod";
 import mongoose from "mongoose";
 import { Donation, PAYMENT_METHODS, PAYMENT_STATUSES, DONATION_PURPOSES } from "../models/Donation.js";
+import { User } from "../models/User.js";
 import { AuditLog } from "../models/AuditLog.js";
 import { generateDonationIdentifiers, recordDonationAudit } from "../services/donation.service.js";
+import { createNotificationSafely, notifyFinancialUsers } from "../services/notification.service.js";
 
 const rupeeRegex = /^\d+(\.\d{1,2})?$/;
 const phoneSchema = z.string().trim().min(10).max(20).regex(/^\+?[0-9][0-9\s()-]*$/, "Invalid phone number");
@@ -77,6 +79,34 @@ function canView(role) {
 }
 function canManage(role) {
   return role === "ADMIN" || role === "TREASURER";
+}
+
+function formatRupees(amountPaise) {
+  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(amountPaise / 100);
+}
+
+async function notifyDonor(donation, actorId, status) {
+  if (!donation.donorUserId) return;
+  try {
+    const recipient = await User.findById(donation.donorUserId).select("_id");
+    if (!recipient) return;
+    await createNotificationSafely({
+      senderId: actorId,
+      recipientId: recipient._id,
+      type: status === "VERIFIED" ? "DONATION_VERIFIED" : "DONATION_REJECTED",
+      title: status === "VERIFIED" ? "Donation verified" : "Donation rejected",
+      message: `Your donation ${donation.donationNumber} was ${status.toLowerCase()}.`,
+      relatedEntityType: "Donation",
+      relatedEntityId: donation._id,
+      actionUrl: "/dashboard/notifications",
+      dedupeKey: `donation-decision:${donation._id.toString()}:${status}`
+    });
+  } catch (error) {
+    console.error("Could not notify donor about donation status:", {
+      donationId: donation._id.toString(),
+      error: error.message
+    });
+  }
 }
 
 function serializeDonation(donation, req) {
@@ -216,6 +246,14 @@ export async function submitPublicUpiDonation(req, res, next) {
       },
       ipAddress: req.ip
     });
+    await notifyFinancialUsers({
+      type: "DONATION_SUBMITTED",
+      title: "Donation submitted",
+      message: `Donation ${donation.donationNumber} was submitted for verification.`,
+      relatedEntityId: donation._id,
+      actionUrl: `/dashboard/donations/${donation._id}`,
+      dedupeKey: `donation-submitted:${donation._id.toString()}`
+    });
     res.status(201).json({
       success: true,
       data: {
@@ -239,6 +277,9 @@ export async function createDonation(req, res, next) {
   try {
     if (!canView(req.user.role)) return res.status(403).json({ success: false, message: "Only administrators, secretaries and treasurers can create donations" });
     const input = validate(createSchema, req.body);
+    if (input.donorUserId && !(await User.exists({ _id: input.donorUserId }))) {
+      return res.status(400).json({ success: false, message: "Donor account was not found" });
+    }
     if (input.transactionReference) {
       const existingReference = await Donation.exists({ transactionReference: input.transactionReference });
       if (existingReference) return res.status(409).json({ success: false, message: "Duplicate transaction reference" });
@@ -250,6 +291,7 @@ export async function createDonation(req, res, next) {
         const [donationNumber, receiptNumber] = await generateDonationIdentifiers(input.donationDate);
         donation = await Donation.create({
           donorName: input.donorName,
+          donorUserId: input.donorUserId || null,
           donorPhone: input.donorPhone,
           donorEmail: input.donorEmail,
           donorAddress: input.donorAddress,
@@ -278,6 +320,15 @@ export async function createDonation(req, res, next) {
     }
     if (!donation) throw new Error("Unable to create donation after repeated identifier conflicts");
     await recordDonationAudit(req.user, "DONATION_CREATED", donation, { amountPaise: donation.amountPaise, paymentMethod: donation.paymentMethod });
+    await notifyFinancialUsers({
+      senderId: req.user._id,
+      type: "DONATION_SUBMITTED",
+      title: "Donation submitted",
+      message: `Donation ${donation.donationNumber} for ${formatRupees(donation.amountPaise)} is awaiting verification.`,
+      relatedEntityId: donation._id,
+      actionUrl: `/dashboard/donations/${donation._id}`,
+      dedupeKey: `donation-submitted:${donation._id.toString()}`
+    });
     res.status(201).json({ success: true, data: { donation: serializeDonation(donation, req) } });
   } catch (error) { next(duplicateError(error)); }
 }
@@ -374,6 +425,7 @@ export async function verifyDonation(req, res, next) {
     donation.updatedBy = req.user._id;
     await donation.save();
     await recordDonationAudit(req.user, "DONATION_VERIFIED", donation, { verifiedAt: donation.verifiedAt });
+    await notifyDonor(donation, req.user._id, "VERIFIED");
     res.json({ success: true, data: { donation: serializeDonation(donation, req) } });
   } catch (error) { next(error); }
 }
@@ -392,6 +444,7 @@ export async function rejectDonation(req, res, next) {
     donation.updatedBy = req.user._id;
     await donation.save();
     await recordDonationAudit(req.user, "DONATION_REJECTED", donation, { reason: input.reason });
+    await notifyDonor(donation, req.user._id, "REJECTED");
     res.json({ success: true, data: { donation: serializeDonation(donation, req) } });
   } catch (error) { next(error); }
 }

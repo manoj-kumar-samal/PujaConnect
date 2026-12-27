@@ -26,6 +26,17 @@ test("settings page provides profile photo and password controls", () => {
   assert.equal(page.includes("saveProfilePhoto"), true);
 });
 
+test("settings email form uses component-scoped verification handlers and existing APIs", () => {
+  const page = fs.readFileSync(new URL("../src/app/dashboard/settings/page.jsx", import.meta.url), "utf8");
+  const emailHandler = page.indexOf("async function saveEmail(event)");
+  const passwordHandler = page.indexOf("async function savePassword(event)");
+  assert.ok(emailHandler >= 0 && emailHandler < passwordHandler);
+  assert.equal(page.includes("<form onSubmit={saveEmail}"), true);
+  assert.equal(page.includes("await updateMyEmail(email)"), true);
+  assert.equal(page.includes("await resendEmailVerification()"), true);
+  assert.equal(page.includes("emailVerified = true"), false);
+});
+
 test("user role changes call the auth accounts endpoint with the User ID", () => {
   const page = fs.readFileSync(new URL("../src/app/dashboard/users/page.jsx", import.meta.url), "utf8");
   const service = fs.readFileSync(new URL("../src/services/authService.js", import.meta.url), "utf8");

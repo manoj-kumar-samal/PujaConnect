@@ -41,8 +41,11 @@ test("bootstraps a CSRF cookie when missing and skips safe methods", async () =>
     assert.deepEqual(await csrfHeaders("GET"), {});
     assert.deepEqual(await csrfHeaders("HEAD"), {});
     assert.equal(requests, 0);
-    assert.deepEqual(await csrfHeaders("POST"), { "X-CSRF-Token": "bootstrapped-token" });
+    assert.deepEqual(await csrfHeaders("POST", "/auth/verify-email"), {});
+    assert.equal(requests, 0);
+    assert.deepEqual(await csrfHeaders("POST", "/auth/me/email"), { "X-CSRF-Token": "bootstrapped-token" });
     assert.equal(requests, 1);
+    assert.deepEqual(await csrfHeaders("PATCH", "/auth/verify-email"), { "X-CSRF-Token": "bootstrapped-token" });
   } finally {
     globalThis.fetch = originalFetch;
     if (originalDocument === undefined) delete globalThis.document;

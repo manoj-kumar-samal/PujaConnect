@@ -9,6 +9,7 @@ import { errorHandler, notFoundHandler } from "./middleware/error.middleware.js"
 import { healthRouter } from "./routes/health.routes.js";
 import { authRouter } from "./routes/auth.routes.js";
 import { ensureCsrfToken } from "./middleware/csrf.middleware.js";
+import { protectGalleryMedia } from "./middleware/galleryMedia.middleware.js";
 import { dashboardRouter } from "./routes/dashboard.routes.js";
 import { memberRouter } from "./routes/member.routes.js";
 import { donationRouter } from "./routes/donation.routes.js";
@@ -21,6 +22,7 @@ import { financialReportRouter } from "./routes/financialReport.routes.js";
 import { eventRouter } from "./routes/event.routes.js";
 import { taskRouter } from "./routes/task.routes.js";
 import { galleryRouter } from "./routes/gallery.routes.js";
+import { startSmsDeliveryWorker } from "./services/sms.service.js";
 
 const app = express();
 
@@ -45,6 +47,8 @@ app.use("/api/v1/reports/financial", financialReportRouter);
 app.use("/api/v1/events", eventRouter);
 app.use("/api/v1/tasks", taskRouter);
 app.use("/api/v1/gallery", galleryRouter);
+app.get("/uploads/:storedName", protectGalleryMedia);
+app.get("/uploads/gallery/:storedName", protectGalleryMedia);
 app.use("/uploads", cors({ origin: env.CORS_ORIGIN }), express.static("uploads", {
   setHeaders(res) {
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
@@ -56,6 +60,7 @@ app.use(errorHandler);
 
 async function startServer() {
   await connectDatabase();
+  startSmsDeliveryWorker();
   app.listen(env.PORT, () => {
     console.log(`PujaConnect API listening on http://localhost:${env.PORT}`);
   });

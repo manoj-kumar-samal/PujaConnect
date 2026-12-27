@@ -19,6 +19,7 @@ let memberToken;
 let secretaryToken;
 
 const { User } = await import("../src/models/User.js");
+const { Notification } = await import("../src/models/Notification.js");
 const { createToken } = await import("../src/middleware/auth.middleware.js");
 
 async function createUser(role, suffix) {
@@ -70,6 +71,30 @@ test("simplified expense payload creates and stores paise", async () => {
   assert.equal(created.body.data.expense.amountPaise, 50000);
   assert.equal(created.body.data.expense.title, "Cleaning supplies");
   assert.equal(created.body.data.expense.vendorId, null);
+});
+
+test("important expense activity notifies authorized financial users, not unrelated roles", async () => {
+  const created = await request.post("/api/v1/expenses").set(auth(adminToken)).send({
+    title: "Festival lighting",
+    category: "Electricity",
+    amountPaise: 50000,
+    paymentMethod: "CASH",
+    expenseDate: "2027-02-10"
+  });
+  assert.equal(created.status, 201);
+  const expenseId = created.body.data.expense.id;
+  assert.equal(await Notification.countDocuments({ relatedEntityId: expenseId, type: "EXPENSE_CREATED" }), 1);
+  assert.equal(await Notification.countDocuments({ relatedEntityId: expenseId, recipient: { $in: await User.find({ role: "MEMBER" }).distinct("_id") } }), 0);
+
+  const payment = await request.patch(`/api/v1/expenses/${expenseId}/payment`).set(auth(treasurerToken)).send({
+    amountPaise: 10000,
+    paymentMethod: "CASH",
+    paymentDate: "2027-02-10",
+    idempotencyKey: "festival-lighting-payment"
+  });
+  assert.equal(payment.status, 200);
+  assert.equal(await Notification.countDocuments({ relatedEntityId: expenseId, type: "EXPENSE_CREATED" }), 1);
+  assert.equal(await Notification.countDocuments({ relatedEntityId: expenseId, type: "EXPENSE_PAYMENT_RECORDED" }), 1);
 });
 
 test("expense creation, validation and unique concurrent identifiers", async () => {

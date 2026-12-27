@@ -8,7 +8,7 @@ export default function DashboardGalleryPage() {
   return (
     <ProtectedRoute>
       <DashboardLayout>
-        <GalleryGrid />
+        <GalleryGrid dashboard />
       </DashboardLayout>
     </ProtectedRoute>
   );

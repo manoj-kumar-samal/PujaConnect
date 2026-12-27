@@ -336,7 +336,10 @@ export async function updateMember(req, res, next) {
       const linkedUser = await User.findById(req.params.id);
       if (linkedUser?.role === "MEMBER" && (req.user.role === "ADMIN" || req.user.role === "SECRETARY")) {
         if (input.fullName !== undefined) linkedUser.fullName = input.fullName;
-        if (input.phone !== undefined) linkedUser.phone = input.phone;
+        if (input.phone !== undefined) {
+          linkedUser.phone = input.phone;
+          linkedUser.phoneVerified = false;
+        }
         if (input.profilePhotoUrl !== undefined) linkedUser.profilePhotoUrl = input.profilePhotoUrl;
         await linkedUser.save();
         await auditMemberChange(req.user, "MEMBER_CONTACT_UPDATED", { _id: linkedUser._id, toObject: () => ({}) }, { updatedFields: Object.keys(input) });

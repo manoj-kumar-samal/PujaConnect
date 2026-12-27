@@ -53,6 +53,7 @@ test("events validate dates, create unique numbers and publish/cancel", async ()
   const created = await request.post("/api/v1/events").set(auth(secretaryToken)).send({ title: "Pandal Preparation", eventType: "PREPARATION", startDateTime: "2027-02-09T08:00:00", endDateTime: "2027-02-09T18:00:00", venue: "Palapatana", isPublic: true, status: "DRAFT" });
   assert.equal(created.status, 201);
   assert.match(created.body.data.event.eventNumber, /^EVT-2027-\d{4}$/);
+  assert.equal(await Notification.countDocuments({ relatedEntityId: created.body.data.event.id }), 0);
   const published = await request.patch(`/api/v1/events/${created.body.data.event.id}/status`).set(auth(secretaryToken)).send({ status: "PUBLISHED" });
   assert.equal(published.status, 200);
   const secretary = await User.findOne({ role: "SECRETARY" });
@@ -61,6 +62,8 @@ test("events validate dates, create unique numbers and publish/cancel", async ()
   assert.equal(eventNotifications.every((item) => item.sender.toString() === secretary._id.toString()), true);
   const cancelled = await request.patch(`/api/v1/events/${created.body.data.event.id}/status`).set(auth(adminToken)).send({ status: "CANCELLED" });
   assert.equal(cancelled.status, 200);
+  assert.equal(await Notification.countDocuments({ relatedEntityId: created.body.data.event.id, type: "EVENT_CANCELLED" }), 5);
+  assert.equal((await Notification.findOne({ relatedEntityId: created.body.data.event.id, type: "EVENT_CANCELLED" })).actionUrl, "/dashboard/notifications");
 });
 
 test("public event API exposes only published public events", async () => {

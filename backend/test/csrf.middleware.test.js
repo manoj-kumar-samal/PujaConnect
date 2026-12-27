@@ -66,3 +66,11 @@ test("accepts protected mutations only when the header matches the CSRF cookie",
 test("requires CSRF validation for logout", () => {
   assert.equal(runMiddleware({ method: "POST", path: "/api/v1/auth/logout" }).statusCode, 403);
 });
+
+test("allows public email verification without CSRF but keeps email changes protected", () => {
+  const verification = runMiddleware({ method: "POST", path: "/api/v1/auth/verify-email" });
+  assert.equal(verification.next, true);
+
+  const emailChange = runMiddleware({ method: "PATCH", path: "/api/v1/auth/me/email" });
+  assert.equal(emailChange.statusCode, 403);
+});
