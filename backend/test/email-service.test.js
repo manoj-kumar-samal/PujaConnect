@@ -1,6 +1,7 @@
 import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
+import { OAuth2Client } from "google-auth-library";
 import { MongoMemoryServer } from "mongodb-memory-server";
 
 process.env.NODE_ENV = "test";
@@ -9,9 +10,10 @@ process.env.MONGODB_USERNAME = "test";
 process.env.MONGODB_PASSWORD = "test";
 process.env.MONGODB_HOST = "test.mongodb.net";
 process.env.MONGODB_DATABASE = "test";
-process.env.EMAIL_PROVIDER = "gmail";
-process.env.GMAIL_SMTP_USER = "pujaconnect.test@gmail.com";
-process.env.GMAIL_SMTP_APP_PASSWORD = "test-only-app-password";
+process.env.EMAIL_PROVIDER = "gmail-api";
+process.env.GOOGLE_OAUTH_CLIENT_ID = "test-client-id";
+process.env.GOOGLE_OAUTH_CLIENT_SECRET = "test-client-secret";
+process.env.GOOGLE_OAUTH_REFRESH_TOKEN = "test-refresh-token";
 process.env.EMAIL_FROM_ADDRESS = "pujaconnect.test@gmail.com";
 
 const { EmailVerification } = await import("../src/models/EmailVerification.js");
@@ -26,6 +28,20 @@ const {
 } = await import("../src/services/email.service.js");
 
 let mongod;
+
+const gmailConfig = {
+  EMAIL_PROVIDER: "gmail-api",
+  GOOGLE_OAUTH_CLIENT_ID: "test-client-id",
+  GOOGLE_OAUTH_CLIENT_SECRET: "test-client-secret",
+  GOOGLE_OAUTH_REFRESH_TOKEN: "test-refresh-token",
+  EMAIL_FROM_ADDRESS: "sender@gmail.com"
+};
+
+function decodedMimeBody(message) {
+  return [...message.matchAll(/Content-Transfer-Encoding: base64\r\n\r\n([\s\S]*?)\r\n--/g)]
+    .map(([, body]) => Buffer.from(body.replace(/\r\n/g, ""), "base64").toString("utf8"))
+    .join("\n");
+}
 
 before(async () => {
   mongod = await MongoMemoryServer.create({
@@ -44,89 +60,118 @@ after(async () => {
   await mongod?.stop();
 });
 
-test("Gmail delivery uses SMTP port 587 with required STARTTLS and backend credentials", async () => {
-  let transportOptions;
-  let message;
-  let closed = false;
-  const config = {
-    EMAIL_PROVIDER: "gmail",
-    GMAIL_SMTP_USER: "sender@gmail.com",
-    GMAIL_SMTP_APP_PASSWORD: "test-app-password",
-    EMAIL_FROM_ADDRESS: "sender@gmail.com"
-  };
-  assert.equal(isEmailConfigured(config), true);
-  assert.equal(isEmailConfigured({ ...config, EMAIL_PROVIDER: "disabled" }), false);
-
-  await sendGmailVerificationEmail({
+test("Gmail API delivery refreshes OAuth credentials and sends a MIME message over HTTPS", async () => {
+  let tokenRefreshRequest;
+  let requestUrl;
+  let requestOptions;
+  const result = await sendGmailVerificationEmail({
     to: "member@example.test",
-    verificationUrl: "https://puja-connect.example/verify-email?token=sample",
-    config,
-    transportFactory: (options) => {
-      transportOptions = options;
-      return {
-        async sendMail(payload) {
-          message = payload;
-          return { messageId: "smtp-message-id" };
-        },
-        close() {
-          closed = true;
-        }
+    verificationUrl: "https://puja-connect.example/verify-email?token=test-token",
+    config: gmailConfig,
+    oauthClientFactory: (clientId, clientSecret) => {
+      assert.equal(clientId, gmailConfig.GOOGLE_OAUTH_CLIENT_ID);
+      assert.equal(clientSecret, gmailConfig.GOOGLE_OAUTH_CLIENT_SECRET);
+      const client = new OAuth2Client(clientId, clientSecret);
+      client.transporter.request = async (options) => {
+        tokenRefreshRequest = options;
+        return {
+          data: { access_token: "mock-access-token", expires_in: 3600, token_type: "Bearer" }
+        };
       };
+      return client;
+    },
+    fetchImpl: async (url, options) => {
+      requestUrl = url;
+      requestOptions = options;
+      return { ok: true, async json() { return { id: "mock-message-id" }; } };
     }
   });
 
-  assert.equal(transportOptions.host, "smtp.gmail.com");
-  assert.equal(transportOptions.port, 587);
-  assert.equal(transportOptions.secure, false);
-  assert.equal(transportOptions.requireTLS, true);
-  assert.deepEqual(transportOptions.auth, { user: config.GMAIL_SMTP_USER, pass: config.GMAIL_SMTP_APP_PASSWORD });
-  assert.equal(message.from, config.EMAIL_FROM_ADDRESS);
-  assert.equal(message.to, "member@example.test");
-  assert.match(message.text, /expires in 30 minutes/);
-  assert.match(message.html, /verify-email/);
-  assert.equal(closed, true);
+  assert.equal(isEmailConfigured(gmailConfig), true);
+  assert.equal(isEmailConfigured({ ...gmailConfig, EMAIL_PROVIDER: "disabled" }), false);
+  assert.equal(tokenRefreshRequest.url, "https://oauth2.googleapis.com/token");
+  assert.equal(tokenRefreshRequest.data.get("grant_type"), "refresh_token");
+  assert.equal(tokenRefreshRequest.data.get("refresh_token"), gmailConfig.GOOGLE_OAUTH_REFRESH_TOKEN);
+  assert.equal(requestUrl, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send");
+  assert.equal(requestOptions.method, "POST");
+  assert.equal(requestOptions.headers.Authorization, "Bearer mock-access-token");
+  assert.equal(requestOptions.headers["Content-Type"], "application/json");
+  const rawMessage = JSON.parse(requestOptions.body).raw;
+  const mimeMessage = Buffer.from(rawMessage, "base64url").toString("utf8");
+  const decodedBody = decodedMimeBody(mimeMessage);
+  assert.match(mimeMessage, /From: sender@gmail\.com/);
+  assert.match(mimeMessage, /To: member@example\.test/);
+  assert.match(decodedBody, /Verify your PujaConnect email/);
+  assert.match(decodedBody, /expires in 30 minutes/);
+  assert.deepEqual(result, { accepted: ["member@example.test"], rejected: [] });
 });
 
-test("registration OTP email uses Gmail transport and states the five-minute expiry", async () => {
+test("registration OTP email uses Gmail API and states the five-minute expiry", async () => {
   let message;
   await sendGmailRegistrationOtp({
     to: "member@example.test",
     otp: "123456",
-    config: {
-      EMAIL_PROVIDER: "gmail",
-      GMAIL_SMTP_USER: "sender@gmail.com",
-      GMAIL_SMTP_APP_PASSWORD: "test-app-password",
-      EMAIL_FROM_ADDRESS: "sender@gmail.com"
-    },
-    transportFactory: () => ({
-      async sendMail(payload) {
-        message = payload;
-        return { accepted: ["member@example.test"], rejected: [] };
-      },
-      close() {}
-    })
+    config: gmailConfig,
+    oauthClientFactory: () => ({
+      setCredentials() {},
+      async getAccessToken() { return { token: "mock-access-token" }; }
+    }),
+    fetchImpl: async (_url, options) => {
+      message = Buffer.from(JSON.parse(options.body).raw, "base64url").toString("utf8");
+      return { ok: true, async json() { return { id: "mock-message-id" }; } };
+    }
   });
-  assert.equal(message.to, "member@example.test");
-  assert.match(message.text, /123456/);
-  assert.match(message.text, /expires in 5 minutes/);
+  assert.match(message, /To: member@example\.test/);
+  const decodedBody = decodedMimeBody(message);
+  assert.match(decodedBody, /123456/);
+  assert.match(decodedBody, /expires in 5 minutes/);
 });
 
-test("transactional email reports SMTP transport failures to its caller", async () => {
+test("Gmail API delivery surfaces only a sanitized HTTP failure code", async () => {
   await assert.rejects(
     sendTransactionalEmail({
       to: "member@example.test",
       subject: "Test",
       text: "Test",
       html: "<p>Test</p>",
-      transportFactory: () => ({
-        async sendMail() {
-          throw Object.assign(new Error("SMTP authentication failed"), { code: "EAUTH" });
-        },
-        close() {}
+      oauthClientFactory: () => ({
+        setCredentials() {},
+        async getAccessToken() { return { token: "mock-access-token" }; }
+      }),
+      fetchImpl: async () => ({
+        ok: false,
+        status: 503,
+        async text() { return "sensitive provider response"; }
       })
     }),
-    /SMTP authentication failed/
+    (error) => {
+      assert.equal(error.code, "GMAIL_API_HTTP_503");
+      assert.equal(error.message, "Gmail API rejected the email request");
+      return true;
+    }
   );
+});
+
+test("OAuth refresh failures prevent sending and preserve the provider error code", async () => {
+  let apiCalled = false;
+  await assert.rejects(
+    sendTransactionalEmail({
+      to: "member@example.test",
+      subject: "Test",
+      text: "Test",
+      html: "<p>Test</p>",
+      config: gmailConfig,
+      oauthClientFactory: () => ({
+        setCredentials() {},
+        async getAccessToken() {
+          throw Object.assign(new Error("refresh token rejected"), { code: "invalid_grant" });
+        }
+      }),
+      fetchImpl: async () => { apiCalled = true; }
+    }),
+    /refresh token rejected/
+  );
+  assert.equal(apiCalled, false);
 });
 
 test("verification email delivery failure does not break email change or verify the address", async () => {
@@ -144,7 +189,7 @@ test("verification email delivery failure does not break email change or verify 
   try {
     token = await requestEmailVerification(user._id, "new-email@example.test", {
       sendEmail: async () => {
-        throw Object.assign(new Error("SMTP error with test-only-app-password"), { code: "EAUTH" });
+        throw Object.assign(new Error("Provider error with sensitive credentials"), { code: "EAUTH" });
       }
     });
   } finally {
@@ -153,10 +198,10 @@ test("verification email delivery failure does not break email change or verify 
 
   assert.ok(token);
   const failureLog = JSON.stringify(loggedMessages);
-  assert.match(failureLog, /"provider":"gmail"/);
+  assert.match(failureLog, /"provider":"gmail-api"/);
   assert.match(failureLog, /"status":"failed"/);
   assert.match(failureLog, /"code":"EAUTH"/);
-  assert.equal(failureLog.includes("test-only-app-password"), false);
+  assert.equal(failureLog.includes("sensitive credentials"), false);
   assert.equal(failureLog.includes("new-email@example.test"), false);
   assert.equal(failureLog.includes(token), false);
   const updatedUser = await User.findById(user._id);
@@ -170,9 +215,9 @@ test("verification email delivery failure does not break email change or verify 
   assert.equal((await User.findById(user._id)).emailVerified, true);
 });
 
-test("logs SMTP acceptance without exposing the recipient or verification token", async () => {
+test("logs Gmail API acceptance without exposing the recipient or verification token", async () => {
   const user = await User.create({
-    fullName: "SMTP Accepted Member",
+    fullName: "Gmail API Accepted Member",
     email: "accepted-email@example.test",
     phone: "+919876543211",
     phoneVerified: true,
@@ -185,10 +230,7 @@ test("logs SMTP acceptance without exposing the recipient or verification token"
   try {
     token = await requestEmailVerification(user._id, user.email, {
       config: {
-        EMAIL_PROVIDER: "gmail",
-        GMAIL_SMTP_USER: "sender@gmail.com",
-        GMAIL_SMTP_APP_PASSWORD: "test-only-app-password",
-        EMAIL_FROM_ADDRESS: "sender@gmail.com",
+        ...gmailConfig,
         PUBLIC_WEBSITE_URL: "https://pujaconnect.example",
         NODE_ENV: "test"
       },
@@ -199,16 +241,15 @@ test("logs SMTP acceptance without exposing the recipient or verification token"
   }
 
   const successLog = JSON.stringify(logs);
-  assert.match(successLog, /"provider":"gmail"/);
+  assert.match(successLog, /"provider":"gmail-api"/);
   assert.match(successLog, /"status":"accepted"/);
   assert.equal(successLog.includes("accepted-email@example.test"), false);
-  assert.equal(successLog.includes("test-only-app-password"), false);
   assert.equal(successLog.includes(token), false);
 });
 
-test("does not log SMTP success when the provider rejects the recipient", async () => {
+test("does not log Gmail API success when the provider rejects the recipient", async () => {
   const user = await User.create({
-    fullName: "SMTP Rejected Member",
+    fullName: "Gmail API Rejected Member",
     email: "rejected-email@example.test",
     phone: "+919876543214",
     phoneVerified: true,
@@ -220,10 +261,7 @@ test("does not log SMTP success when the provider rejects the recipient", async 
   try {
     await requestEmailVerification(user._id, user.email, {
       config: {
-        EMAIL_PROVIDER: "gmail",
-        GMAIL_SMTP_USER: "sender@gmail.com",
-        GMAIL_SMTP_APP_PASSWORD: "test-only-app-password",
-        EMAIL_FROM_ADDRESS: "sender@gmail.com",
+        ...gmailConfig,
         PUBLIC_WEBSITE_URL: "https://pujaconnect.example",
         NODE_ENV: "test"
       },
@@ -235,13 +273,13 @@ test("does not log SMTP success when the provider rejects the recipient", async 
 
   const rejectionLog = JSON.stringify(logs);
   assert.match(rejectionLog, /"status":"rejected"/);
-  assert.match(rejectionLog, /"code":"SMTP_RECIPIENT_REJECTED"/);
+  assert.match(rejectionLog, /"code":"GMAIL_API_RECIPIENT_REJECTED"/);
   assert.equal(rejectionLog.includes("rejected-email@example.test"), false);
 });
 
-test("logs disabled email as skipped rather than successful SMTP acceptance", async () => {
+test("logs disabled email as skipped rather than successful Gmail API acceptance", async () => {
   const user = await User.create({
-    fullName: "SMTP Disabled Member",
+    fullName: "Email Disabled Member",
     email: "disabled-email@example.test",
     phone: "+919876543212",
     phoneVerified: true,

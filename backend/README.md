@@ -7,21 +7,22 @@ Public registration requires a full name, email address, and password. A mobile 
 Configure these variables in the backend environment only:
 
 ```text
-EMAIL_PROVIDER=gmail
-GMAIL_SMTP_USER=<Gmail account>
-GMAIL_SMTP_APP_PASSWORD=<Google App Password>
+EMAIL_PROVIDER=gmail-api
+GOOGLE_OAUTH_CLIENT_ID=<Google OAuth Web client ID>
+GOOGLE_OAUTH_CLIENT_SECRET=<Google OAuth Web client secret>
+GOOGLE_OAUTH_REFRESH_TOKEN=<Gmail send-scope refresh token>
 EMAIL_FROM_ADDRESS=<Gmail account or authorized alias>
 OTP_HASH_SECRET=<long-random-secret>
 PUBLIC_WEBSITE_URL=https://<public-frontend-host>
 ```
 
-PujaConnect sends through `smtp.gmail.com:587` using STARTTLS. Create a Google App Password with 2-Step Verification enabled; do not use the account password. Production startup requires Gmail to be enabled and all SMTP values to be configured. Keep credentials and OTP hashes backend-only.
+PujaConnect sends through the Gmail API over HTTPS using Google's official OAuth client library and only the `https://www.googleapis.com/auth/gmail.send` scope. Create a Google Cloud Web application OAuth client, authorize the account used as `EMAIL_FROM_ADDRESS`, and store its client ID, client secret, and offline refresh token only in the backend environment (for example, Render). The API client refreshes access tokens automatically. Do not use Gmail SMTP or an App Password; never expose OAuth credentials or tokens to the frontend or logs. Production startup requires `EMAIL_PROVIDER=gmail-api` and all four Gmail API variables to be configured.
 
-Registration codes are cryptographically generated six-digit OTPs, stored only as keyed hashes, expire after five minutes, and allow at most five incorrect attempts. Resending is limited to once per 60 seconds and five sends per rolling 15 minutes. A new code invalidates the previous one. The server rate-limits registration and OTP endpoints separately. SMTP acceptance is logged without recipient addresses or codes; it is not a guarantee of inbox delivery.
+Registration codes are cryptographically generated six-digit OTPs, stored only as keyed hashes, expire after five minutes, and allow at most five incorrect attempts. Resending is limited to once per 60 seconds and five sends per rolling 15 minutes. A new code invalidates the previous one. The server rate-limits registration and OTP endpoints separately. Gmail API acceptance is logged without recipient addresses or codes; it confirms the API accepted the message, not inbox placement or reading.
 
 Email changes in Settings continue to use a separate single-use verification link, expiring after 30 minutes, with a 60-second resend cooldown and five-send rolling limit. Existing email verification links remain supported. An account with an unverified email cannot log in or access protected routes; the sign-in screen can request a registration verification code.
 
-Do not set `EMAIL_PROVIDER=disabled` in production. In development, registration requires Gmail configuration to send a code; with the provider disabled, registration remains pending and the API reports the delivery configuration error. Existing users are not automatically verified or deleted. Users with an unverified account can request a code from the sign-in screen.
+Do not set `EMAIL_PROVIDER=disabled` in production. In development, registration requires Gmail API configuration to send a code; with the provider disabled, registration remains pending and the API reports the delivery configuration error. Existing users are not automatically verified or deleted. Users with an unverified account can request a code from the sign-in screen.
 
 ## Persistent media storage
 

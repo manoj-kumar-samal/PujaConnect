@@ -26,9 +26,10 @@ const envSchema = z.object({
   COOKIE_SAME_SITE: z.enum(["lax", "strict", "none"]).default("lax"),
   PASSWORD_RESET_EXPIRES_MINUTES: z.coerce.number().int().positive().default(30),
   EXPENSE_ALLOW_SELF_APPROVAL: z.enum(["true", "false"]).default("false"),
-  EMAIL_PROVIDER: z.enum(["disabled", "gmail"]).default("disabled"),
-  GMAIL_SMTP_USER: z.string().trim().email().optional(),
-  GMAIL_SMTP_APP_PASSWORD: z.string().trim().min(1).optional(),
+  EMAIL_PROVIDER: z.enum(["disabled", "gmail-api"]).default("disabled"),
+  GOOGLE_OAUTH_CLIENT_ID: z.string().trim().min(1).optional(),
+  GOOGLE_OAUTH_CLIENT_SECRET: z.string().trim().min(1).optional(),
+  GOOGLE_OAUTH_REFRESH_TOKEN: z.string().trim().min(1).optional(),
   EMAIL_FROM_ADDRESS: z.string().trim().email().optional(),
   CLOUDINARY_CLOUD_NAME: z.string().trim().min(1).optional(),
   CLOUDINARY_API_KEY: z.string().trim().min(1).optional(),
@@ -38,18 +39,21 @@ const envSchema = z.object({
   ADMIN_SEED_EMAIL: z.string().email().optional(),
   ADMIN_SEED_PASSWORD: z.string().optional()
 }).superRefine((config, context) => {
-  if (config.NODE_ENV === "production" && config.EMAIL_PROVIDER !== "gmail") {
-    context.addIssue({ code: "custom", path: ["EMAIL_PROVIDER"], message: "EMAIL_PROVIDER=gmail is required in production for registration verification" });
+  if (config.NODE_ENV === "production" && config.EMAIL_PROVIDER !== "gmail-api") {
+    context.addIssue({ code: "custom", path: ["EMAIL_PROVIDER"], message: "EMAIL_PROVIDER=gmail-api is required in production for registration verification" });
   }
-  if (config.EMAIL_PROVIDER === "gmail") {
-    if (!config.GMAIL_SMTP_USER) {
-      context.addIssue({ code: "custom", path: ["GMAIL_SMTP_USER"], message: "GMAIL_SMTP_USER is required when EMAIL_PROVIDER=gmail" });
+  if (config.EMAIL_PROVIDER === "gmail-api") {
+    if (!config.GOOGLE_OAUTH_CLIENT_ID) {
+      context.addIssue({ code: "custom", path: ["GOOGLE_OAUTH_CLIENT_ID"], message: "GOOGLE_OAUTH_CLIENT_ID is required when EMAIL_PROVIDER=gmail-api" });
     }
-    if (!config.GMAIL_SMTP_APP_PASSWORD) {
-      context.addIssue({ code: "custom", path: ["GMAIL_SMTP_APP_PASSWORD"], message: "GMAIL_SMTP_APP_PASSWORD is required when EMAIL_PROVIDER=gmail" });
+    if (!config.GOOGLE_OAUTH_CLIENT_SECRET) {
+      context.addIssue({ code: "custom", path: ["GOOGLE_OAUTH_CLIENT_SECRET"], message: "GOOGLE_OAUTH_CLIENT_SECRET is required when EMAIL_PROVIDER=gmail-api" });
+    }
+    if (!config.GOOGLE_OAUTH_REFRESH_TOKEN) {
+      context.addIssue({ code: "custom", path: ["GOOGLE_OAUTH_REFRESH_TOKEN"], message: "GOOGLE_OAUTH_REFRESH_TOKEN is required when EMAIL_PROVIDER=gmail-api" });
     }
     if (!config.EMAIL_FROM_ADDRESS) {
-      context.addIssue({ code: "custom", path: ["EMAIL_FROM_ADDRESS"], message: "EMAIL_FROM_ADDRESS is required when EMAIL_PROVIDER=gmail" });
+      context.addIssue({ code: "custom", path: ["EMAIL_FROM_ADDRESS"], message: "EMAIL_FROM_ADDRESS is required when EMAIL_PROVIDER=gmail-api" });
     }
   }
   if (config.NODE_ENV === "production" && !config.OTP_HASH_SECRET) {

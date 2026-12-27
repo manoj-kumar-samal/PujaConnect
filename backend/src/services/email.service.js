@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
-import nodemailer from "nodemailer";
+import { OAuth2Client } from "google-auth-library";
 import { env } from "../config/env.js";
 import { EmailVerification } from "../models/EmailVerification.js";
 import { User } from "../models/User.js";
+
+const GMAIL_API_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
 
 function normalizeEmail(email) {
   return String(email || "").trim().toLowerCase();
@@ -13,10 +15,18 @@ function hashRegistrationOtp(otp) {
   return crypto.createHmac("sha256", secret).update(String(otp)).digest("hex");
 }
 
-function safeSmtpCode(error) {
-  return typeof error?.code === "string" && /^[A-Z0-9_]+$/.test(error.code)
+function safeEmailProviderCode(error) {
+  const status = Number(error?.response?.status || error?.status);
+  if (Number.isInteger(status) && status >= 100 && status <= 599) {
+    return `GMAIL_API_HTTP_${status}`;
+  }
+  const code = typeof error?.code === "string"
     ? error.code
-    : "SMTP_ERROR";
+    : typeof error?.cause?.code === "string"
+      ? error.cause.code
+      : "";
+  const normalizedCode = code.toUpperCase();
+  return /^[A-Z0-9_]+$/.test(normalizedCode) ? normalizedCode : "GOOGLE_API_ERROR";
 }
 
 function makeDeliveryError(code) {
@@ -27,10 +37,63 @@ function makeDeliveryError(code) {
 }
 
 export function isEmailConfigured(config = env) {
-  return config.EMAIL_PROVIDER === "gmail" &&
-    Boolean(config.GMAIL_SMTP_USER) &&
-    Boolean(config.GMAIL_SMTP_APP_PASSWORD) &&
+  return config.EMAIL_PROVIDER === "gmail-api" &&
+    Boolean(config.GOOGLE_OAUTH_CLIENT_ID) &&
+    Boolean(config.GOOGLE_OAUTH_CLIENT_SECRET) &&
+    Boolean(config.GOOGLE_OAUTH_REFRESH_TOKEN) &&
     Boolean(config.EMAIL_FROM_ADDRESS);
+}
+
+function emailHeaderAddress(address) {
+  const value = String(address || "").trim();
+  if (/[\r\n]/.test(value) || !/^[^\s<>@]+@[^\s<>@]+$/.test(value)) {
+    const error = new Error("Invalid email message address");
+    error.statusCode = 400;
+    error.code = "EMAIL_ADDRESS_INVALID";
+    throw error;
+  }
+  return value;
+}
+
+function base64Lines(value) {
+  const encoded = Buffer.from(String(value), "utf8").toString("base64");
+  return encoded.match(/.{1,76}/g)?.join("\r\n") || "";
+}
+
+function createRawMessage({ from, to, subject, text, html }) {
+  if (/[\r\n]/.test(subject)) {
+    const error = new Error("Invalid email message subject");
+    error.statusCode = 400;
+    error.code = "EMAIL_SUBJECT_INVALID";
+    throw error;
+  }
+  const sender = emailHeaderAddress(from);
+  const recipient = emailHeaderAddress(to);
+  const encodedSubject = /^[\x20-\x7e]*$/.test(subject)
+    ? subject
+    : `=?UTF-8?B?${Buffer.from(subject, "utf8").toString("base64")}?=`;
+  const boundary = `PujaConnect_${crypto.randomBytes(18).toString("hex")}`;
+  const mimeMessage = [
+    `From: ${sender}`,
+    `To: ${recipient}`,
+    `Subject: ${encodedSubject}`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    "",
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    base64Lines(text),
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    base64Lines(html),
+    `--${boundary}--`,
+    ""
+  ].join("\r\n");
+  return Buffer.from(mimeMessage, "utf8").toString("base64url");
 }
 
 export async function sendTransactionalEmail({
@@ -39,44 +102,64 @@ export async function sendTransactionalEmail({
   text,
   html,
   config = env,
-  transportFactory = nodemailer.createTransport
+  oauthClientFactory = (clientId, clientSecret) => new OAuth2Client(clientId, clientSecret),
+  fetchImpl = globalThis.fetch
 }) {
   if (!isEmailConfigured(config)) {
-    const error = new Error("Gmail SMTP is not configured");
+    const error = new Error("Gmail API is not configured");
     error.statusCode = 503;
+    error.code = "EMAIL_PROVIDER_DISABLED";
     throw error;
   }
-  const transport = transportFactory({
-    host: "smtp.gmail.com",
-    port: 587,
-    secure: false,
-    requireTLS: true,
-    auth: {
-      user: config.GMAIL_SMTP_USER,
-      pass: config.GMAIL_SMTP_APP_PASSWORD
-    },
-    connectionTimeout: 10_000,
-    greetingTimeout: 10_000,
-    socketTimeout: 20_000
-  });
-  try {
-    return await transport.sendMail({
-      from: config.EMAIL_FROM_ADDRESS,
-      to,
-      subject,
-      text,
-      html
-    });
-  } finally {
-    transport.close?.();
+  const oauthClient = oauthClientFactory(
+    config.GOOGLE_OAUTH_CLIENT_ID,
+    config.GOOGLE_OAUTH_CLIENT_SECRET
+  );
+  oauthClient.setCredentials({ refresh_token: config.GOOGLE_OAUTH_REFRESH_TOKEN });
+  const { token } = await oauthClient.getAccessToken();
+  if (!token) {
+    const error = new Error("Google OAuth did not provide an access token");
+    error.code = "GOOGLE_ACCESS_TOKEN_MISSING";
+    throw error;
   }
+
+  const raw = createRawMessage({ from: config.EMAIL_FROM_ADDRESS, to, subject, text, html });
+  const response = await fetchImpl(GMAIL_API_SEND_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ raw })
+  });
+  if (!response.ok) {
+    const error = new Error("Gmail API rejected the email request");
+    error.code = `GMAIL_API_HTTP_${response.status}`;
+    error.status = response.status;
+    throw error;
+  }
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    const error = new Error("Gmail API returned an invalid response");
+    error.code = "GMAIL_API_INVALID_RESPONSE";
+    throw error;
+  }
+  if (typeof result?.id !== "string" || !result.id) {
+    const error = new Error("Gmail API returned an invalid response");
+    error.code = "GMAIL_API_INVALID_RESPONSE";
+    throw error;
+  }
+  return { accepted: [to], rejected: [] };
 }
 
 export async function sendGmailVerificationEmail({
   to,
   verificationUrl,
   config = env,
-  transportFactory = nodemailer.createTransport
+  oauthClientFactory,
+  fetchImpl
 }) {
   return sendTransactionalEmail({
     to,
@@ -84,7 +167,8 @@ export async function sendGmailVerificationEmail({
     text: `Verify your PujaConnect email using this link: ${verificationUrl}\n\nThis link expires in 30 minutes.`,
     html: `<p>Verify your PujaConnect email by <a href="${verificationUrl}">using this secure link</a>.</p><p>This link expires in 30 minutes.</p>`,
     config,
-    transportFactory
+    oauthClientFactory,
+    fetchImpl
   });
 }
 
@@ -92,7 +176,8 @@ export async function sendGmailRegistrationOtp({
   to,
   otp,
   config = env,
-  transportFactory = nodemailer.createTransport
+  oauthClientFactory,
+  fetchImpl
 }) {
   return sendTransactionalEmail({
     to,
@@ -100,7 +185,8 @@ export async function sendGmailRegistrationOtp({
     text: `Your PujaConnect verification code is ${otp}. It expires in 5 minutes.`,
     html: `<p>Your PujaConnect verification code is <strong>${otp}</strong>.</p><p>It expires in 5 minutes.</p>`,
     config,
-    transportFactory
+    oauthClientFactory,
+    fetchImpl
   });
 }
 
@@ -113,7 +199,7 @@ export async function requestRegistrationEmailOtp(userId, email, {
     console.warn("Registration OTP email skipped:", {
       provider: config.EMAIL_PROVIDER || "disabled",
       status: "skipped",
-      reason: config.EMAIL_PROVIDER === "gmail" ? "configuration_incomplete" : "provider_disabled"
+      reason: config.EMAIL_PROVIDER === "gmail-api" ? "configuration_incomplete" : "provider_disabled"
     });
     throw makeDeliveryError("EMAIL_PROVIDER_DISABLED");
   }
@@ -173,24 +259,24 @@ export async function requestRegistrationEmailOtp(userId, email, {
     const acceptedCount = Array.isArray(delivery?.accepted) ? delivery.accepted.length : 0;
     const rejectedCount = Array.isArray(delivery?.rejected) ? delivery.rejected.length : 0;
     if (acceptedCount === 0 || rejectedCount > 0) {
-      const code = rejectedCount > 0 ? "SMTP_RECIPIENT_REJECTED" : "SMTP_ACCEPTANCE_UNCONFIRMED";
-      console.error("Registration OTP email was not accepted by SMTP:", {
-        provider: "gmail",
+      const code = rejectedCount > 0 ? "GMAIL_API_RECIPIENT_REJECTED" : "GMAIL_API_ACCEPTANCE_UNCONFIRMED";
+      console.error("Registration OTP email was not accepted by Gmail API:", {
+        provider: "gmail-api",
         status: rejectedCount > 0 ? "rejected" : "unconfirmed",
         code
       });
-      throw Object.assign(new Error("SMTP acceptance was not confirmed"), {
+      throw Object.assign(new Error("Gmail API acceptance was not confirmed"), {
         statusCode: 503,
         code: "EMAIL_DELIVERY_FAILED"
       });
     }
-    console.info("Registration OTP email accepted by SMTP:", { provider: "gmail", status: "accepted" });
+    console.info("Registration OTP email accepted by Gmail API:", { provider: "gmail-api", status: "accepted" });
   } catch (error) {
     if (error?.code !== "EMAIL_DELIVERY_FAILED") {
       console.error("Registration OTP email delivery failed:", {
-        provider: "gmail",
+        provider: "gmail-api",
         status: "failed",
-        code: safeSmtpCode(error)
+        code: safeEmailProviderCode(error)
       });
     }
     throw makeDeliveryError("EMAIL_DELIVERY_FAILED");
@@ -327,25 +413,26 @@ export async function requestEmailVerification(userId, email, { sendEmail = send
       const acceptedCount = Array.isArray(delivery?.accepted) ? delivery.accepted.length : 0;
       const rejectedCount = Array.isArray(delivery?.rejected) ? delivery.rejected.length : 0;
       if (acceptedCount > 0 && rejectedCount === 0) {
-        console.info("Email verification accepted by SMTP:", { provider: "gmail", status: "accepted" });
+        console.info("Email verification accepted by Gmail API:", { provider: "gmail-api", status: "accepted" });
       } else {
-        console.error("Email verification SMTP acceptance was not confirmed:", {
-          provider: "gmail",
+        console.error("Email verification Gmail API acceptance was not confirmed:", {
+          provider: "gmail-api",
           status: rejectedCount > 0 ? "rejected" : "unconfirmed",
-          code: rejectedCount > 0 ? "SMTP_RECIPIENT_REJECTED" : "SMTP_ACCEPTANCE_UNCONFIRMED"
+          code: rejectedCount > 0 ? "GMAIL_API_RECIPIENT_REJECTED" : "GMAIL_API_ACCEPTANCE_UNCONFIRMED"
         });
       }
     } catch (error) {
-      const code = typeof error?.code === "string" && /^[A-Z0-9_]+$/.test(error.code)
-        ? error.code
-        : "SMTP_ERROR";
-      console.error("Email verification delivery failed:", { provider: "gmail", status: "failed", code });
+      console.error("Email verification delivery failed:", {
+        provider: "gmail-api",
+        status: "failed",
+        code: safeEmailProviderCode(error)
+      });
     }
   } else {
     console.warn("Email verification delivery skipped:", {
       provider: config.EMAIL_PROVIDER || "disabled",
       status: "skipped",
-      reason: config.EMAIL_PROVIDER === "gmail" ? "configuration_incomplete" : "provider_disabled"
+      reason: config.EMAIL_PROVIDER === "gmail-api" ? "configuration_incomplete" : "provider_disabled"
     });
   }
   return config.NODE_ENV !== "production" ? token : null;

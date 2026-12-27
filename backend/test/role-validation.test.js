@@ -39,10 +39,11 @@ const { hashPassword } = await import("../src/utils/password.js");
 const { createToken } = await import("../src/middleware/auth.middleware.js");
 User.schema.path("emailVerified").default(true);
 
-const smtpConfig = {
-  EMAIL_PROVIDER: "gmail",
-  GMAIL_SMTP_USER: "sender@gmail.com",
-  GMAIL_SMTP_APP_PASSWORD: "test-only-app-password",
+const gmailApiConfig = {
+  EMAIL_PROVIDER: "gmail-api",
+  GOOGLE_OAUTH_CLIENT_ID: "test-client-id",
+  GOOGLE_OAUTH_CLIENT_SECRET: "test-client-secret",
+  GOOGLE_OAUTH_REFRESH_TOKEN: "test-refresh-token",
   EMAIL_FROM_ADDRESS: "sender@gmail.com",
   PUBLIC_WEBSITE_URL: "https://pujaconnect.example",
   NODE_ENV: "test"
@@ -51,7 +52,7 @@ const smtpConfig = {
 async function registerWithTestEmail(input) {
   return registerPublicAccount(input, {
     sendRegistrationOtp: (userId, email) => requestRegistrationEmailOtp(userId, email, {
-      config: smtpConfig,
+      config: gmailApiConfig,
       sendEmail: async ({ to, otp }) => {
         deliveredRegistrationOtp = otp;
         return { accepted: [to], rejected: [] };
