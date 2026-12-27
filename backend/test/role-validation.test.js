@@ -5,7 +5,6 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import supertest from "supertest";
 import fs from "node:fs/promises";
 import path from "node:path";
-import crypto from "node:crypto";
 
 process.env.NODE_ENV = "test";
 process.env.EMAIL_PROVIDER = "disabled";
@@ -14,18 +13,11 @@ process.env.MONGODB_USERNAME = "test";
 process.env.MONGODB_PASSWORD = "test";
 process.env.MONGODB_HOST = "test.mongodb.net";
 process.env.MONGODB_DATABASE = "test";
-process.env.SMS_PROVIDER = "msg91";
-process.env.MSG91_AUTH_KEY = "test-auth-key";
-process.env.MSG91_NOTIFICATION_FLOW_ID = "test-notification-flow";
-process.env.MSG91_OTP_FLOW_ID = "test-otp-flow";
 process.env.OTP_HASH_SECRET = "test-otp-secret-that-is-at-least-32-characters";
-globalThis.fetch = async (url, options) => ({
-  ok: true,
-  json: async () => ({ request_id: `test-request-${String(url).length}` })
-});
 
 let mongod;
 let request;
+let deliveredRegistrationOtp;
 const uploadedPaths = [];
 
 function auth(token) {
@@ -36,31 +28,54 @@ function auth(token) {
   };
 }
 
-async function completeRegistration(request, registration, otp = "123456") {
-  const normalizedPhone = `+91${String(registration.phone).replace(/\D/g, "").slice(-10)}`;
-  const challenge = await RegistrationChallenge.findOne({ purpose: "REGISTRATION", phone: normalizedPhone });
-  challenge.otpHash = crypto.createHmac("sha256", process.env.OTP_HASH_SECRET).update(otp).digest("hex");
-  await challenge.save();
-  return request.post("/api/v1/auth/register/verify-otp").send({ phone: registration.phone, otp });
-}
-
 const { User } = await import("../src/models/User.js");
 const { Member } = await import("../src/models/Member.js");
 const { Notification } = await import("../src/models/Notification.js");
 const { EmailVerification } = await import("../src/models/EmailVerification.js");
+const { registerPublicAccount } = await import("../src/services/auth.service.js");
+const { requestRegistrationEmailOtp } = await import("../src/services/email.service.js");
 const { getDashboardSummary } = await import("../src/services/dashboard.service.js");
 const { hashPassword } = await import("../src/utils/password.js");
 const { createToken } = await import("../src/middleware/auth.middleware.js");
-const { RegistrationChallenge } = await import("../src/models/RegistrationChallenge.js");
+User.schema.path("emailVerified").default(true);
+
+const smtpConfig = {
+  EMAIL_PROVIDER: "gmail",
+  GMAIL_SMTP_USER: "sender@gmail.com",
+  GMAIL_SMTP_APP_PASSWORD: "test-only-app-password",
+  EMAIL_FROM_ADDRESS: "sender@gmail.com",
+  PUBLIC_WEBSITE_URL: "https://pujaconnect.example",
+  NODE_ENV: "test"
+};
+
+async function registerWithTestEmail(input) {
+  return registerPublicAccount(input, {
+    sendRegistrationOtp: (userId, email) => requestRegistrationEmailOtp(userId, email, {
+      config: smtpConfig,
+      sendEmail: async ({ to, otp }) => {
+        deliveredRegistrationOtp = otp;
+        return { accepted: [to], rejected: [] };
+      }
+    })
+  });
+}
+
+async function completeRegistration(request, email, otp = deliveredRegistrationOtp) {
+  return request.post("/api/v1/auth/register/verify-otp").send({ email, otp });
+}
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({ binary: { version: "7.0.24" } });
+  mongod = await MongoMemoryServer.create({
+    binary: { version: "7.0.24" },
+    instance: { launchTimeout: 60_000 }
+  });
   await mongoose.connect(mongod.getUri());
   const app = (await import("../src/server.js")).app;
   request = supertest(app);
 });
 
 beforeEach(async () => {
+  deliveredRegistrationOtp = null;
   await mongoose.connection.db.dropDatabase();
 });
 
@@ -289,26 +304,53 @@ test("unsupported role assignment and authentication are rejected", async () => 
   assert.equal(me.status, 401);
 });
 
-test("public registration creates only MEMBER accounts and supports login", async () => {
-  const registration = await request.post("/api/v1/auth/register").send({
+test("public registration requires email and activates only after OTP verification", async () => {
+  const missingEmail = await request.post("/api/v1/auth/register").send({
     fullName: "Public Member",
-    email: "public-member@test.local",
-    phone: "9876543210",
+    phone: "",
     password: "StrongPassword1!",
     confirmPassword: "StrongPassword1!"
   });
-  assert.equal(registration.status, 202);
-  const verified = await completeRegistration(request, {
-    phone: "9876543210"
+  assert.equal(missingEmail.status, 400);
+  const invalidEmail = await request.post("/api/v1/auth/register").send({
+    fullName: "Public Member",
+    email: "invalid",
+    phone: "",
+    password: "StrongPassword1!",
+    confirmPassword: "StrongPassword1!"
   });
+  assert.equal(invalidEmail.status, 400);
+
+  const registrationInput = {
+    fullName: "Public Member",
+    email: "PUBLIC-MEMBER@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  };
+  await registerWithTestEmail(registrationInput);
+  const pendingUser = await User.findOne({ email: "public-member@test.local" });
+  assert.equal(pendingUser.accountStatus, "PENDING_VERIFICATION");
+  assert.equal(pendingUser.emailVerified, false);
+  assert.equal(await Member.countDocuments({ linkedUserId: pendingUser._id }), 0);
+  const beforeLogin = await request.post("/api/v1/auth/login").send({
+    email: "public-member@test.local",
+    password: "StrongPassword1!"
+  });
+  assert.equal(beforeLogin.status, 403);
+  assert.equal(beforeLogin.body.code, "EMAIL_NOT_VERIFIED");
+  const blockedDashboard = await request.get("/api/v1/auth/me")
+    .set(auth(createToken(pendingUser)));
+  assert.equal(blockedDashboard.status, 401);
+
+  const verified = await completeRegistration(request, "public-member@test.local");
   assert.equal(verified.status, 201);
   const registeredUser = verified.body.data.user;
   assert.equal(registeredUser.role, "MEMBER");
   assert.equal(registeredUser.accountStatus, "ACTIVE");
-  assert.equal(registeredUser.emailVerified, false);
+  assert.equal(registeredUser.emailVerified, true);
   assert.equal("passwordHash" in registeredUser, false);
   assert.equal(await Member.countDocuments({ linkedUserId: registeredUser.id }), 1);
-  assert.ok(await EmailVerification.exists({ userId: registeredUser.id, email: "public-member@test.local" }));
+  assert.equal(await EmailVerification.exists({ userId: registeredUser.id, email: "public-member@test.local" }), null);
 
   const admin = await User.create({
     fullName: "Members Admin",
@@ -728,7 +770,7 @@ test("gallery batches return per-file outcomes and deduplicate reviewer notices"
   assert.equal(overLimit.status, 400);
 });
 
-test("public registration rejects duplicates, invalid input and privileged role injection", async () => {
+test("public registration delivery failure remains pending; duplicates and invalid input are rejected", async () => {
   const valid = {
     fullName: "Registration User",
     email: "registration@test.local",
@@ -737,10 +779,11 @@ test("public registration rejects duplicates, invalid input and privileged role 
     confirmPassword: "StrongPassword1!"
   };
   const registration = await request.post("/api/v1/auth/register").send(valid);
-  assert.equal(registration.status, 202);
-  const verified = await completeRegistration(request, valid);
-  assert.equal(verified.status, 201);
-  assert.equal(await Member.countDocuments({ linkedUserId: verified.body.data.user.id }), 1);
+  assert.equal(registration.status, 503);
+  assert.equal(registration.body.code, "EMAIL_PROVIDER_DISABLED");
+  const pending = await User.findOne({ email: valid.email });
+  assert.equal(pending.accountStatus, "PENDING_VERIFICATION");
+  assert.equal(pending.emailVerified, false);
   assert.equal((await request.post("/api/v1/auth/register").send(valid)).status, 409);
   assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "invalid-email" })).status, 400);
   assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "weak@test.local", password: "weak", confirmPassword: "weak" })).status, 400);

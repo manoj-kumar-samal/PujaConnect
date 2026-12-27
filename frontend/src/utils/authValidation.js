@@ -7,8 +7,10 @@ export function validateRegistration(form, tUi = (text) => text) {
   const confirmPassword = String(form.confirmPassword || "");
 
   if (fullName.length < 2) errors.fullName = tUi("Enter your full name.");
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = tUi("Enter a valid email address.");
-  if (!phone || !/^\+?[0-9][0-9\s()-]*$/.test(phone) || phone.replace(/\D/g, "").length < 10 || phone.length > 20) {
+  if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    errors.email = tUi("Enter a valid email address.");
+  }
+  if (phone && (!/^\+?[0-9][0-9\s()-]*$/.test(phone) || phone.replace(/\D/g, "").length < 10 || phone.length > 20)) {
     errors.phone = tUi("Enter a valid phone number.");
   }
   if (!isStrongPassword(password)) {

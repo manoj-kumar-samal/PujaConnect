@@ -19,7 +19,7 @@ const memberSchema = new mongoose.Schema(
       set: normalizePhone,
       trim: true,
       validate: {
-        validator: (value) => /^\+[0-9]{10,15}$/.test(value),
+        validator: (value) => !value || /^\+[0-9]{10,15}$/.test(value),
         message: "Phone number must contain 10 to 15 digits"
       }
     },

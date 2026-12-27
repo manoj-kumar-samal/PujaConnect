@@ -43,6 +43,14 @@ const registerLimiter = rateLimit({
   message: { success: false, message: "Too many registration attempts. Try again later." }
 });
 
+const registrationOtpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: process.env.NODE_ENV === "test" ? 100 : 15,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { success: false, message: "Too many verification requests. Try again later." }
+});
+
 const resetLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 5,
@@ -58,8 +66,8 @@ const profileUpload = multer({
 
 authRouter.post("/login", loginLimiter, loginController);
 authRouter.post("/register", registerLimiter, registerController);
-authRouter.post("/register/resend-otp", registerLimiter, resendRegistrationOtpController);
-authRouter.post("/register/verify-otp", registerLimiter, verifyRegistrationOtpController);
+authRouter.post("/register/resend-otp", registrationOtpLimiter, resendRegistrationOtpController);
+authRouter.post("/register/verify-otp", registrationOtpLimiter, verifyRegistrationOtpController);
 authRouter.post("/verify-email", verifyEmailController);
 authRouter.post("/logout", logoutController);
 authRouter.get("/me", authenticate, meController);

@@ -187,3 +187,56 @@ test("email verification posts directly without bootstrapping a CSRF cookie", as
     restoreDocument();
   }
 });
+
+test("registration and OTP resend/verification use email and keep the code out of responses", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreDocument = installCookieJar();
+  const { register, resendRegistrationOtp, verifyRegistrationOtp } = await import("../src/services/authService.js");
+  document.cookie = "pujaconnect_csrf=registration-csrf; Path=/";
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    return {
+      ok: true,
+      status: 202,
+      json: async () => ({
+        success: true,
+        data: url.endsWith("/auth/register/verify-otp")
+          ? { user: { id: "member-1", emailVerified: true } }
+          : { expiresInSeconds: 300 }
+      })
+    };
+  };
+
+  try {
+    await register({
+      fullName: "Member",
+      email: "member@example.test",
+      phone: "",
+      password: "StrongPassword1!",
+      confirmPassword: "StrongPassword1!"
+    });
+    await resendRegistrationOtp("member@example.test");
+    const user = await verifyRegistrationOtp("member@example.test", "123456");
+
+    assert.deepEqual(requests.map(({ url }) => url.split("/api/v1")[1]), [
+      "/auth/register",
+      "/auth/register/resend-otp",
+      "/auth/register/verify-otp"
+    ]);
+    assert.deepEqual(JSON.parse(requests[0].options.body), {
+      fullName: "Member",
+      email: "member@example.test",
+      phone: "",
+      password: "StrongPassword1!",
+      confirmPassword: "StrongPassword1!"
+    });
+    assert.deepEqual(JSON.parse(requests[1].options.body), { email: "member@example.test" });
+    assert.deepEqual(JSON.parse(requests[2].options.body), { email: "member@example.test", otp: "123456" });
+    assert.equal(requests[2].options.headers["X-CSRF-Token"], "registration-csrf");
+    assert.deepEqual(user, { id: "member-1", emailVerified: true });
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreDocument();
+  }
+});

@@ -24,7 +24,8 @@ async function createUser(role, suffix) {
     phone: `+9177${String(suffix).padStart(8, "0")}`,
     passwordHash: "unused",
     role,
-    accountStatus: "ACTIVE"
+    accountStatus: "ACTIVE",
+    emailVerified: true
   });
   return { user, token: createToken(user) };
 }
@@ -33,7 +34,10 @@ function auth(token) {
 }
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({ binary: { version: "7.0.24" } });
+  mongod = await MongoMemoryServer.create({
+    binary: { version: "7.0.24" },
+    instance: { launchTimeout: 60_000 }
+  });
   await mongoose.connect(mongod.getUri());
   const app = (await import("../src/server.js")).app;
   request = supertest(app);

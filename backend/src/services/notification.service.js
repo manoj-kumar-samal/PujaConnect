@@ -1,7 +1,6 @@
 import mongoose from "mongoose";
 import { Notification } from "../models/Notification.js";
 import { User } from "../models/User.js";
-import { enqueueSmsForNotification } from "./sms.service.js";
 
 export function safeInternalActionUrl(url) {
   if (typeof url !== "string" || !url.startsWith("/dashboard/")) return null;
@@ -23,22 +22,6 @@ export async function createNotification({ senderId, recipientId, type, title, m
       { upsert: true }
     );
     if (!result.upsertedCount) return false;
-    try {
-      await enqueueSmsForNotification({
-        _id: result.upsertedId,
-        recipientId,
-        type,
-        title,
-        message,
-        actionUrl: safeUrl
-      });
-    } catch (error) {
-      console.error("Could not queue notification SMS:", {
-        notificationId: result.upsertedId?.toString(),
-        type,
-        error: error.message
-      });
-    }
     return true;
   } catch (error) {
     if (error.code === 11000) return false;

@@ -1,35 +1,27 @@
-# Backend transactional SMS
+# Backend email verification
 
-PujaConnect uses MSG91's Flow API as the recommended India-oriented transactional SMS provider. Its backend adapter sends only notifications for verified Indian mobile numbers. The in-app notification is stored independently, so an SMS provider outage does not undo a successful committee action.
+Public registration requires a full name, email address, and password. A mobile number is optional. New accounts remain pending until the user enters the email OTP; only then are they activated and linked to a Member record.
 
-## Configuration
+## Required production configuration
 
-Keep provider credentials in the backend environment only:
+Configure these variables in the backend environment only:
 
 ```text
-SMS_PROVIDER=msg91
-MSG91_AUTH_KEY=<server-side MSG91 auth key>
-MSG91_NOTIFICATION_FLOW_ID=<approved transactional notification Flow ID>
-PUBLIC_WEBSITE_URL=https://puja-connect-two.vercel.app
+EMAIL_PROVIDER=gmail
+GMAIL_SMTP_USER=<Gmail account>
+GMAIL_SMTP_APP_PASSWORD=<Google App Password>
+EMAIL_FROM_ADDRESS=<Gmail account or authorized alias>
+OTP_HASH_SECRET=<long-random-secret>
+PUBLIC_WEBSITE_URL=https://<public-frontend-host>
 ```
 
-With `SMS_PROVIDER=disabled` (the default), no SMS is attempted or reported as sent. Restart the backend after changing provider configuration.
+PujaConnect sends through `smtp.gmail.com:587` using STARTTLS. Create a Google App Password with 2-Step Verification enabled; do not use the account password. Production startup requires Gmail to be enabled and all SMTP values to be configured. Keep credentials and OTP hashes backend-only.
 
-Before enabling delivery, register the organization/entity and sender/header with the applicable Indian DLT platform, obtain approval for the transactional template, and configure the MSG91 Flow with fields for notification identity/title, short activity description, and the full PujaConnect action link. The template must make the PujaConnect identity clear and preserve the supplied link. Use a separate approved OTP Flow when mobile verification is implemented.
+Registration codes are cryptographically generated six-digit OTPs, stored only as keyed hashes, expire after five minutes, and allow at most five incorrect attempts. Resending is limited to once per 60 seconds and five sends per rolling 15 minutes. A new code invalidates the previous one. The server rate-limits registration and OTP endpoints separately. SMTP acceptance is logged without recipient addresses or codes; it is not a guarantee of inbox delivery.
 
-The configured action links point to the PujaConnect website. Provider credentials and approved template identifiers must never be placed in frontend environment variables.
+Email changes in Settings continue to use a separate single-use verification link, expiring after 30 minutes, with a 60-second resend cooldown and five-send rolling limit. Existing email verification links remain supported. An account with an unverified email cannot log in or access protected routes; the sign-in screen can request a registration verification code.
 
-## Delivery behavior
-
-Only users whose account has `phoneVerified: true` and a valid Indian mobile number are eligible. SMS delivery is queued once per in-app notification, claimed atomically by the backend worker, and retried up to three times with increasing delay. Replayed notification events do not create duplicate queue entries. A process crash after provider acceptance but before recording the provider response can still cause a retry; delivery is therefore at-least-once in that narrow failure window.
-
-The provider's API integration follows the [MSG91 Send SMS documentation](https://docs.msg91.com/sms/send-sms). No SMS is sent until the account, DLT registration, approved template, and backend credentials are supplied by the operator.
-
-## Email verification
-
-Set `EMAIL_PROVIDER=gmail`, `GMAIL_SMTP_USER`, `GMAIL_SMTP_APP_PASSWORD`, and `EMAIL_FROM_ADDRESS` in the backend environment to enable optional email verification and transactional email delivery. PujaConnect connects to `smtp.gmail.com:587` with required STARTTLS. Use a Google App Password (with 2-Step Verification enabled), not the account password; `EMAIL_FROM_ADDRESS` must be the Gmail account or an authorized sender alias. Keep these values in Render's backend environment only.
-
-Verification links expire after 30 minutes and resend is limited to one request per minute with a five-request rolling 15-minute limit. Email addresses remain unverified until the verification link succeeds. A Gmail SMTP failure is logged without credentials or recipient details and does not undo the email change; the address remains pending verification and can be resent later. With `EMAIL_PROVIDER=disabled`, email verification is not sent and mobile OTP registration remains available.
+Do not set `EMAIL_PROVIDER=disabled` in production. In development, registration requires Gmail configuration to send a code; with the provider disabled, registration remains pending and the API reports the delivery configuration error. Existing users are not automatically verified or deleted. Users with an unverified account can request a code from the sign-in screen.
 
 ## Persistent media storage
 

@@ -21,13 +21,16 @@ const { Notification } = await import("../src/models/Notification.js");
 const { createToken } = await import("../src/middleware/auth.middleware.js");
 
 async function createUser(role, suffix) {
-  const user = await User.create({ fullName: `${role} Task User ${suffix}`, email: `phase10-${role}-${suffix}@test.local`, phone: `+9197${String(suffix).padStart(8, "0")}`, passwordHash: "unused", role, accountStatus: "ACTIVE" });
+  const user = await User.create({ fullName: `${role} Task User ${suffix}`, email: `phase10-${role}-${suffix}@test.local`, phone: `+9197${String(suffix).padStart(8, "0")}`, passwordHash: "unused", role, accountStatus: "ACTIVE", emailVerified: true });
   return { user, token: createToken(user) };
 }
 function auth(token) { return { Authorization: `Bearer ${token}`, Cookie: "pujaconnect_csrf=test-token", "X-CSRF-Token": "test-token" }; }
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({ binary: { version: "7.0.24" } });
+  mongod = await MongoMemoryServer.create({
+    binary: { version: "7.0.24" },
+    instance: { launchTimeout: 60_000 }
+  });
   await mongoose.connect(mongod.getUri());
   const app = (await import("../src/server.js")).app;
   request = supertest(app);

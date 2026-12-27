@@ -25,7 +25,7 @@ export async function authenticate(req, res, next) {
     const payload = jwt.verify(token, env.JWT_SECRET);
     const user = await User.findById(payload.sub).select("+passwordHash");
 
-    if (!user || user.accountStatus !== "ACTIVE" || !USER_ROLES.includes(user.role)) {
+    if (!user || user.accountStatus !== "ACTIVE" || !user.emailVerified || !USER_ROLES.includes(user.role)) {
       return res.status(401).json({ success: false, message: "Invalid or inactive account" });
     }
     if (payload.tokenVersion !== user.tokenVersion) {

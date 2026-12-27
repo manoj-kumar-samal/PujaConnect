@@ -46,8 +46,8 @@ const createSchema = z.object({
 const phoneSchema = z.string().trim().min(10).max(20).regex(/^\+?[0-9][0-9\s()-]*$/, "Invalid phone number");
 const registerSchema = z.object({
   fullName: z.string().trim().min(2).max(100),
-  email: z.union([z.string().email().trim().toLowerCase(), z.literal("")]).optional().transform((value) => value || null),
-  phone: phoneSchema,
+  email: z.string().trim().email().toLowerCase().max(254),
+  phone: z.union([phoneSchema, z.literal("")]).optional().transform((value) => value || null),
   password: z.string().min(1).max(128),
   confirmPassword: z.string().min(1).max(128)
 }).strict().refine((input) => input.password === input.confirmPassword, {
@@ -89,6 +89,13 @@ export async function loginController(req, res, next) {
     setAuthCookie(res, token);
     res.json({ success: true, data: { user: user.toSafeObject() } });
   } catch (error) {
+    if (error.code === "EMAIL_NOT_VERIFIED") {
+      return res.status(error.statusCode || 403).json({
+        success: false,
+        code: error.code,
+        message: error.message
+      });
+    }
     next(error);
   }
 }
@@ -97,7 +104,7 @@ export async function registerController(req, res, next) {
   try {
     const input = validate(registerSchema, req.body);
     const challenge = await registerPublicAccount(input);
-    res.status(202).json({ success: true, message: "OTP sent", data: challenge });
+    res.status(202).json({ success: true, message: "Verification code sent", data: challenge });
   } catch (error) {
     next(error);
   }
@@ -105,9 +112,13 @@ export async function registerController(req, res, next) {
 
 export async function resendRegistrationOtpController(req, res, next) {
   try {
-    const input = validate(z.object({ phone: phoneSchema }), req.body);
+    const input = validate(z.object({ email: z.string().trim().email().toLowerCase().max(254) }).strict(), req.body);
     const result = await resendRegistrationOtp(input);
-    res.json({ success: true, message: "OTP sent", data: result });
+    res.status(202).json({
+      success: true,
+      message: "If an unverified account exists, a verification code has been sent.",
+      data: result
+    });
   } catch (error) {
     next(error);
   }
@@ -115,25 +126,25 @@ export async function resendRegistrationOtpController(req, res, next) {
 
 export async function verifyRegistrationOtpController(req, res, next) {
   try {
-    const input = validate(z.object({ phone: phoneSchema, otp: z.string().regex(/^\d{6}$/) }), req.body);
-    const user = await verifyRegistrationOtp(input);
-    if (user.email) {
-      try {
-        await requestEmailVerification(user._id, user.email);
-      } catch (error) {
-        const code = typeof error?.code === "string" && /^[A-Z0-9_]+$/.test(error.code)
-          ? error.code
-          : "EMAIL_VERIFICATION_ERROR";
-        console.error("Could not prepare registration email verification:", { code });
-      }
+    const input = validate(z.object({
+      email: z.string().trim().email().toLowerCase().max(254),
+      otp: z.string().regex(/^\d{6}$/)
+    }).strict(), req.body);
+    const { user, isNewRegistration } = await verifyRegistrationOtp(input);
+    if (isNewRegistration) {
+      await AuditLog.create({
+        action: "USER_PUBLIC_REGISTRATION",
+        actorId: user._id,
+        targetId: user._id,
+        details: {
+          role: "MEMBER",
+          accountStatus: user.accountStatus,
+          phoneProvided: Boolean(user.phone),
+          emailVerified: user.emailVerified
+        },
+        ipAddress: req.ip
+      });
     }
-    await AuditLog.create({
-      action: "USER_PUBLIC_REGISTRATION",
-      actorId: user._id,
-      targetId: user._id,
-      details: { role: "MEMBER", accountStatus: user.accountStatus, phoneVerified: true, emailVerified: user.emailVerified },
-      ipAddress: req.ip
-    });
     const token = createToken(user);
     setAuthCookie(res, token);
     res.status(201).json({ success: true, data: { user: user.toSafeObject() } });
@@ -194,20 +205,10 @@ export async function updateProfileController(req, res, next) {
 export async function updateEmailController(req, res, next) {
   try {
     const input = validate(z.object({
-      email: z.union([z.string().email().trim().toLowerCase(), z.literal("")]).transform((value) => value || null)
+      email: z.string().trim().email().toLowerCase().max(254)
     }).strict(), req.body);
-    if (!input.email) {
-      req.user.email = null;
-      req.user.emailVerified = false;
-      await req.user.save();
-      await Member.updateOne(
-        { linkedUserId: req.user._id },
-        { $set: { email: null, updatedBy: req.user._id } }
-      );
-      return res.json({ success: true, message: "Email removed", data: { user: req.user.toSafeObject() } });
-    }
-    if (input.email !== req.user.email && await User.exists({ email: input.email, _id: { $ne: req.user._id }, emailVerified: true })) {
-      const error = new Error("This email address is already verified by another account");
+    if (input.email !== req.user.email && await User.exists({ email: input.email, _id: { $ne: req.user._id } })) {
+      const error = new Error("This email address is already used by another account");
       error.statusCode = 409;
       throw error;
     }

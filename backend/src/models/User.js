@@ -21,7 +21,7 @@ const userSchema = new mongoose.Schema(
     preferredLanguage: { type: String, enum: ["en", "or"], default: "en" },
     passwordHash: { type: String, required: true, select: false },
     role: { type: String, enum: roles, default: "MEMBER", required: true },
-    accountStatus: { type: String, enum: ["ACTIVE", "INACTIVE", "LOCKED"], default: "ACTIVE", required: true },
+    accountStatus: { type: String, enum: ["ACTIVE", "INACTIVE", "LOCKED", "PENDING_VERIFICATION"], default: "ACTIVE", required: true },
     emailVerified: { type: Boolean, default: false },
     lastLoginAt: { type: Date, default: null },
     passwordResetTokenHash: { type: String, select: false, default: null },

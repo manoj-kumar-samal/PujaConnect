@@ -8,6 +8,7 @@ import { Input } from "@/components/common/Input";
 import { Button } from "@/components/common/Button";
 import { useAuth } from "@/context/AuthContext";
 import { useLanguage } from "@/i18n/LanguageContext";
+import { resendRegistrationOtp, verifyRegistrationOtp } from "@/services/authService";
 
 export default function LoginPage() {
   const { login } = useAuth();
@@ -16,6 +17,12 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [verificationEmail, setVerificationEmail] = useState("");
+  const [verificationOtp, setVerificationOtp] = useState("");
+  const [verificationSent, setVerificationSent] = useState(false);
+  const [verificationError, setVerificationError] = useState("");
+  const [verificationMessage, setVerificationMessage] = useState("");
+  const [verificationComplete, setVerificationComplete] = useState(false);
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -33,7 +40,50 @@ export default function LoginPage() {
       await login(identifier, password);
       router.replace("/");
     } catch (requestError) {
-      setError(t("auth.loginError"));
+      setError(requestError.code === "EMAIL_NOT_VERIFIED"
+        ? requestError.message
+        : t("auth.loginError"));
+      if (requestError.code === "EMAIL_NOT_VERIFIED" && identifier.includes("@")) {
+        setVerificationComplete(false);
+        setVerificationEmail(identifier.toLowerCase());
+        setVerificationOtp("");
+        setVerificationSent(false);
+        setVerificationError("");
+        setVerificationMessage("");
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function sendVerificationCode() {
+    setVerificationError("");
+    setVerificationMessage("");
+    setLoading(true);
+    try {
+      await resendRegistrationOtp(verificationEmail);
+      setVerificationSent(true);
+      setVerificationMessage("If an unverified account exists, a verification code has been sent.");
+    } catch (requestError) {
+      setVerificationError(requestError.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function verifyEmailCode(event) {
+    event.preventDefault();
+    setVerificationError("");
+    setLoading(true);
+    try {
+      await verifyRegistrationOtp(verificationEmail, verificationOtp);
+      setVerificationSent(false);
+      setVerificationOtp("");
+      setVerificationEmail("");
+      setVerificationComplete(true);
+      setVerificationMessage("");
+    } catch (requestError) {
+      setVerificationError(requestError.message);
     } finally {
       setLoading(false);
     }
@@ -60,6 +110,30 @@ export default function LoginPage() {
           <Link href="/register" className="font-bold text-[var(--color-primary)]">{t("auth.registerNow")}</Link>
         </p>
       </form>
+      {verificationComplete && <p className="mt-4 text-sm text-[var(--color-success)]" role="status">Email verified. Sign in to continue.</p>}
+      {verificationEmail && (
+        <form onSubmit={verifyEmailCode} className="mt-6 grid gap-4 border-t border-[var(--color-border)] pt-5">
+          <p className="text-sm text-[var(--color-muted)]">Verify your email address to continue signing in.</p>
+          {verificationSent && (
+            <Input
+              label="Email verification code"
+              value={verificationOtp}
+              onChange={(event) => setVerificationOtp(event.target.value.replace(/\D/g, "").slice(0, 6))}
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              required
+            />
+          )}
+          {verificationError && <p className="text-sm font-semibold text-[var(--color-error)]" role="alert">{verificationError}</p>}
+          {verificationMessage && <p className="text-sm text-[var(--color-success)]" role="status">{verificationMessage}</p>}
+          {!verificationSent
+            ? <Button type="button" variant="secondary" disabled={loading} onClick={sendVerificationCode}>{loading ? "Sending..." : "Send verification code"}</Button>
+            : <div className="grid gap-2">
+              <Button type="submit" variant="secondary" disabled={loading || verificationOtp.length !== 6}>{loading ? "Verifying..." : "Verify email"}</Button>
+              <Button type="button" variant="secondary" disabled={loading} onClick={sendVerificationCode}>Resend verification code</Button>
+            </div>}
+        </form>
+      )}
     </AuthLayout>
   );
 }

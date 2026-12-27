@@ -17,6 +17,7 @@ export function errorHandler(error, req, res, next) {
   res.status(statusCode).json({
     success: false,
     message: isProduction && statusCode === 500 ? "Internal server error" : error.message,
+    ...(["EMAIL_PROVIDER_DISABLED", "EMAIL_DELIVERY_FAILED"].includes(error.code) ? { code: error.code } : {}),
     ...(error.details ? { details: error.details } : {}),
     ...(!isProduction && error.stack ? { stack: error.stack } : {})
   });

@@ -32,6 +32,7 @@ async function request(path, options = {}) {
   if (!response.ok) {
     const error = new Error(payload.message || "Request failed");
     error.status = response.status;
+    error.code = payload.code;
     error.details = payload.details;
     throw error;
   }
@@ -57,18 +58,18 @@ export async function register({ fullName, email, phone, password, confirmPasswo
   return payload.data;
 }
 
-export async function resendRegistrationOtp(phone) {
+export async function resendRegistrationOtp(email) {
   const payload = await request("/auth/register/resend-otp", {
     method: "POST",
-    body: JSON.stringify({ phone })
+    body: JSON.stringify({ email })
   });
   return payload.data;
 }
 
-export async function verifyRegistrationOtp(phone, otp) {
+export async function verifyRegistrationOtp(email, otp) {
   const payload = await request("/auth/register/verify-otp", {
     method: "POST",
-    body: JSON.stringify({ phone, otp })
+    body: JSON.stringify({ email, otp })
   });
   setSessionMarker();
   return payload.data.user;

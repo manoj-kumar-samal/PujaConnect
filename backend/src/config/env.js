@@ -26,10 +26,6 @@ const envSchema = z.object({
   COOKIE_SAME_SITE: z.enum(["lax", "strict", "none"]).default("lax"),
   PASSWORD_RESET_EXPIRES_MINUTES: z.coerce.number().int().positive().default(30),
   EXPENSE_ALLOW_SELF_APPROVAL: z.enum(["true", "false"]).default("false"),
-  SMS_PROVIDER: z.enum(["disabled", "msg91"]).default("disabled"),
-  MSG91_AUTH_KEY: z.string().trim().min(1).optional(),
-  MSG91_NOTIFICATION_FLOW_ID: z.string().trim().min(1).optional(),
-  MSG91_OTP_FLOW_ID: z.string().trim().min(1).optional(),
   EMAIL_PROVIDER: z.enum(["disabled", "gmail"]).default("disabled"),
   GMAIL_SMTP_USER: z.string().trim().email().optional(),
   GMAIL_SMTP_APP_PASSWORD: z.string().trim().min(1).optional(),
@@ -42,16 +38,8 @@ const envSchema = z.object({
   ADMIN_SEED_EMAIL: z.string().email().optional(),
   ADMIN_SEED_PASSWORD: z.string().optional()
 }).superRefine((config, context) => {
-  if (config.SMS_PROVIDER === "msg91") {
-    if (!config.MSG91_AUTH_KEY) {
-      context.addIssue({ code: "custom", path: ["MSG91_AUTH_KEY"], message: "MSG91_AUTH_KEY is required when SMS_PROVIDER=msg91" });
-    }
-    if (!config.MSG91_NOTIFICATION_FLOW_ID) {
-      context.addIssue({ code: "custom", path: ["MSG91_NOTIFICATION_FLOW_ID"], message: "MSG91_NOTIFICATION_FLOW_ID is required when SMS_PROVIDER=msg91" });
-    }
-    if (!config.MSG91_OTP_FLOW_ID) {
-      context.addIssue({ code: "custom", path: ["MSG91_OTP_FLOW_ID"], message: "MSG91_OTP_FLOW_ID is required when SMS_PROVIDER=msg91" });
-    }
+  if (config.NODE_ENV === "production" && config.EMAIL_PROVIDER !== "gmail") {
+    context.addIssue({ code: "custom", path: ["EMAIL_PROVIDER"], message: "EMAIL_PROVIDER=gmail is required in production for registration verification" });
   }
   if (config.EMAIL_PROVIDER === "gmail") {
     if (!config.GMAIL_SMTP_USER) {

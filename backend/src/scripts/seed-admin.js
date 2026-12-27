@@ -4,6 +4,7 @@ import { env } from "../config/env.js";
 import { connectDatabase } from "../config/database.js";
 import { User } from "../models/User.js";
 import { hashPassword, validatePasswordStrength } from "../utils/password.js";
+import { requestEmailVerification } from "../services/email.service.js";
 
 async function seed() {
   if (!env.ADMIN_SEED_EMAIL || !env.ADMIN_SEED_PASSWORD) {
@@ -21,15 +22,17 @@ async function seed() {
     existing.role = "ADMIN";
     existing.accountStatus = "ACTIVE";
     await existing.save();
+    if (!existing.emailVerified) await requestEmailVerification(existing._id, email);
   } else {
-    await User.create({
+    const admin = await User.create({
       fullName: "PujaConnect Administrator",
       email,
       role: "ADMIN",
       accountStatus: "ACTIVE",
-      emailVerified: true,
+      emailVerified: false,
       passwordHash: await hashPassword(env.ADMIN_SEED_PASSWORD)
     });
+    await requestEmailVerification(admin._id, email);
   }
 
   console.log("Administrator seed completed for the configured account.");

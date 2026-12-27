@@ -29,6 +29,7 @@ export default function RegisterPage() {
   const [otpStep, setOtpStep] = useState(false);
   const [otp, setOtp] = useState("");
   const [otpError, setOtpError] = useState("");
+  const [otpMessage, setOtpMessage] = useState("");
 
   function updateField(event) {
     const { name, value } = event.target;
@@ -46,8 +47,14 @@ export default function RegisterPage() {
     setLoading(true);
     try {
       await register(form);
+      setOtpError("");
       setOtpStep(true);
     } catch (requestError) {
+      if (requestError.code === "EMAIL_PROVIDER_DISABLED" || requestError.code === "EMAIL_DELIVERY_FAILED") {
+        setOtpError(requestError.message);
+        setOtpStep(true);
+        return;
+      }
       setServerError(requestError.message ? tUi(requestError.message) : t("auth.registrationError"));
     } finally {
       setLoading(false);
@@ -57,9 +64,10 @@ export default function RegisterPage() {
   async function handleVerifyOtp(event) {
     event.preventDefault();
     setOtpError("");
+    setOtpMessage("");
     setLoading(true);
     try {
-      await verifyRegistrationOtp(form.phone, otp);
+      await verifyRegistrationOtp(form.email, otp);
       setSuccess(true);
     } catch (requestError) {
       setOtpError(requestError.message || t("auth.registrationError"));
@@ -70,9 +78,11 @@ export default function RegisterPage() {
 
   async function handleResendOtp() {
     setOtpError("");
+    setOtpMessage("");
     setLoading(true);
     try {
-      await resendRegistrationOtp(form.phone);
+      await resendRegistrationOtp(form.email);
+      setOtpMessage("If this account is awaiting verification, a new code has been sent.");
     } catch (requestError) {
       setOtpError(requestError.message || t("auth.registrationError"));
     } finally {
@@ -93,13 +103,14 @@ export default function RegisterPage() {
 
   if (otpStep) {
     return (
-      <AuthLayout title="Verify your mobile number">
+      <AuthLayout title="Verify your email address">
         <form onSubmit={handleVerifyOtp} noValidate className="grid gap-5">
           <p className="text-sm leading-6 text-[var(--color-muted)]">
-            Enter the 6-digit OTP sent to {form.phone}. It expires after 5 minutes.
+            Enter the 6-digit verification code sent to {form.email}. It expires after 5 minutes.
           </p>
-          <Input label="Mobile OTP" id="register-otp" name="otp" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" required />
+          <Input label="Email verification code" id="register-otp" name="otp" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" required />
           {otpError && <p className="text-sm font-semibold text-[var(--color-error)]" role="alert">{otpError}</p>}
+          {otpMessage && <p className="text-sm text-[var(--color-success)]" role="status">{otpMessage}</p>}
           <Button type="submit" size="lg" disabled={loading || otp.length !== 6}>{loading ? "Verifying..." : "Verify and create account"}</Button>
           <button type="button" onClick={handleResendOtp} disabled={loading} className="text-sm font-bold text-[var(--color-primary)]">Resend OTP</button>
         </form>
@@ -110,9 +121,9 @@ export default function RegisterPage() {
   return (
     <AuthLayout title={t("auth.registerTitle")}>
       <form onSubmit={handleSubmit} noValidate className="grid gap-5">
-        <Input label={t("auth.fullName")} id="register-full-name" name="fullName" value={form.fullName} onChange={updateField} autoComplete="name" error={fieldErrors.fullName} />
-        <Input label={`${t("auth.emailAddress")} (optional)`} id="register-email" name="email" type="email" value={form.email} onChange={updateField} autoComplete="email" error={fieldErrors.email} />
-        <Input label="Mobile number" id="register-phone" name="phone" type="tel" value={form.phone} onChange={updateField} autoComplete="tel" error={fieldErrors.phone} />
+      <Input label={t("auth.fullName")} id="register-full-name" name="fullName" value={form.fullName} onChange={updateField} autoComplete="name" error={fieldErrors.fullName} required />
+      <Input label={t("auth.emailAddress")} id="register-email" name="email" type="email" value={form.email} onChange={updateField} autoComplete="email" error={fieldErrors.email} required />
+      <Input label="Mobile number (optional)" id="register-phone" name="phone" type="tel" value={form.phone} onChange={updateField} autoComplete="tel" error={fieldErrors.phone} />
         <div>
           <div className="mb-2 flex items-center justify-between">
             <label htmlFor="register-password" className="text-sm font-semibold">{t("auth.password")}</label>

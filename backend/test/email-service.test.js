@@ -20,6 +20,7 @@ const {
   isEmailConfigured,
   requestEmailVerification,
   sendGmailVerificationEmail,
+  sendGmailRegistrationOtp,
   sendTransactionalEmail,
   verifyEmailToken
 } = await import("../src/services/email.service.js");
@@ -84,6 +85,30 @@ test("Gmail delivery uses SMTP port 587 with required STARTTLS and backend crede
   assert.match(message.text, /expires in 30 minutes/);
   assert.match(message.html, /verify-email/);
   assert.equal(closed, true);
+});
+
+test("registration OTP email uses Gmail transport and states the five-minute expiry", async () => {
+  let message;
+  await sendGmailRegistrationOtp({
+    to: "member@example.test",
+    otp: "123456",
+    config: {
+      EMAIL_PROVIDER: "gmail",
+      GMAIL_SMTP_USER: "sender@gmail.com",
+      GMAIL_SMTP_APP_PASSWORD: "test-app-password",
+      EMAIL_FROM_ADDRESS: "sender@gmail.com"
+    },
+    transportFactory: () => ({
+      async sendMail(payload) {
+        message = payload;
+        return { accepted: ["member@example.test"], rejected: [] };
+      },
+      close() {}
+    })
+  });
+  assert.equal(message.to, "member@example.test");
+  assert.match(message.text, /123456/);
+  assert.match(message.text, /expires in 5 minutes/);
 });
 
 test("transactional email reports SMTP transport failures to its caller", async () => {

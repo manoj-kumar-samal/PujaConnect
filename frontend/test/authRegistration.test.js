@@ -3,7 +3,17 @@ import assert from "node:assert/strict";
 import { validateRegistration, isStrongPassword } from "../src/utils/authValidation.js";
 import { canChangeRole, getRoleOptions } from "../src/utils/accountRoles.js";
 
-test("registration validation accepts valid Member registration", () => {
+test("registration validation accepts email-only registration", () => {
+  assert.deepEqual(validateRegistration({
+    fullName: "Test Member",
+    email: "member@test.local",
+    phone: "",
+    password: "StrongPassword1!",
+    confirmPassword: "StrongPassword1!"
+  }), {});
+});
+
+test("registration validation accepts an optional valid mobile number", () => {
   assert.deepEqual(validateRegistration({
     fullName: "Test Member",
     email: "member@test.local",
@@ -13,21 +23,23 @@ test("registration validation accepts valid Member registration", () => {
   }), {});
 });
 
-test("registration validation requires mobile and allows optional email", () => {
-  assert.ok(validateRegistration({
+test("registration validation requires a valid email and rejects an invalid optional mobile number", () => {
+  const missingEmail = validateRegistration({
     fullName: "Test Member",
     email: "",
     phone: "",
     password: "StrongPassword1!",
     confirmPassword: "StrongPassword1!"
-  }).phone);
-  assert.deepEqual(validateRegistration({
+  });
+  assert.ok(missingEmail.email);
+  const invalidMobile = validateRegistration({
     fullName: "Test Member",
-    email: "",
-    phone: "9876543210",
+    email: "member@test.local",
+    phone: "123",
     password: "StrongPassword1!",
     confirmPassword: "StrongPassword1!"
-  }), {});
+  });
+  assert.ok(invalidMobile.phone);
 });
 
 test("registration validation rejects invalid email, weak password and mismatched confirmation", () => {

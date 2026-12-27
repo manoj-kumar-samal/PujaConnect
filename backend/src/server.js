@@ -22,7 +22,6 @@ import { financialReportRouter } from "./routes/financialReport.routes.js";
 import { eventRouter } from "./routes/event.routes.js";
 import { taskRouter } from "./routes/task.routes.js";
 import { galleryRouter } from "./routes/gallery.routes.js";
-import { startSmsDeliveryWorker } from "./services/sms.service.js";
 
 const app = express();
 
@@ -60,7 +59,6 @@ app.use(errorHandler);
 
 async function startServer() {
   await connectDatabase();
-  startSmsDeliveryWorker();
   app.listen(env.PORT, () => {
     console.log(`PujaConnect API listening on http://localhost:${env.PORT}`);
   });

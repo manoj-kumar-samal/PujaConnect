@@ -1,7 +1,6 @@
 import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
-import crypto from "node:crypto";
 import { MongoMemoryServer } from "mongodb-memory-server";
 
 process.env.NODE_ENV = "test";
@@ -10,27 +9,59 @@ process.env.MONGODB_USERNAME = "test";
 process.env.MONGODB_PASSWORD = "test";
 process.env.MONGODB_HOST = "test.mongodb.net";
 process.env.MONGODB_DATABASE = "test";
-process.env.SMS_PROVIDER = "msg91";
-process.env.MSG91_AUTH_KEY = "test-auth-key";
-process.env.MSG91_NOTIFICATION_FLOW_ID = "test-notification-flow";
-process.env.MSG91_OTP_FLOW_ID = "test-otp-flow";
 process.env.OTP_HASH_SECRET = "test-otp-secret-that-is-at-least-32-characters";
-globalThis.fetch = async () => ({ ok: true, json: async () => ({ request_id: "otp-test-request" }) });
 
-const { RegistrationChallenge } = await import("../src/models/RegistrationChallenge.js");
 const { EmailVerification } = await import("../src/models/EmailVerification.js");
 const { User } = await import("../src/models/User.js");
-const { registerPublicAccount, resendRegistrationOtp, verifyRegistrationOtp } = await import("../src/services/auth.service.js");
-const { requestEmailVerification, verifyEmailToken } = await import("../src/services/email.service.js");
+const { Member } = await import("../src/models/Member.js");
+const { hashPassword } = await import("../src/utils/password.js");
+const {
+  login,
+  registerPublicAccount,
+  requestPasswordReset,
+  resetPassword,
+  resendRegistrationOtp,
+  verifyRegistrationOtp
+} = await import("../src/services/auth.service.js");
+const {
+  requestEmailVerification,
+  requestRegistrationEmailOtp,
+  verifyEmailToken
+} = await import("../src/services/email.service.js");
+
+const smtpConfig = {
+  EMAIL_PROVIDER: "gmail",
+  GMAIL_SMTP_USER: "sender@gmail.com",
+  GMAIL_SMTP_APP_PASSWORD: "test-only-app-password",
+  EMAIL_FROM_ADDRESS: "sender@gmail.com",
+  PUBLIC_WEBSITE_URL: "https://pujaconnect.example",
+  NODE_ENV: "test"
+};
+let deliveredOtp;
+
+async function sendRegistrationOtp(userId, email) {
+  return requestRegistrationEmailOtp(userId, email, {
+    config: smtpConfig,
+    sendEmail: async ({ to, otp }) => {
+      assert.equal(to, email);
+      deliveredOtp = otp;
+      return { accepted: [to], rejected: [] };
+    }
+  });
+}
 
 let mongod;
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({ binary: { version: "7.0.24" } });
+  mongod = await MongoMemoryServer.create({
+    binary: { version: "7.0.24" },
+    instance: { launchTimeout: 60_000 }
+  });
   await mongoose.connect(mongod.getUri());
 });
 
 beforeEach(async () => {
+  deliveredOtp = null;
   await mongoose.connection.db.dropDatabase();
 });
 
@@ -39,48 +70,227 @@ after(async () => {
   await mongod?.stop();
 });
 
-test("mobile OTP registration enforces expiry, resend cooldown and attempt limits", async () => {
-  await registerPublicAccount({
+test("registration creates an unverified account with email OTP and optional mobile", async () => {
+  const result = await registerPublicAccount({
     fullName: "OTP Member",
-    email: null,
+    email: "  MEMBER@test.local ",
+    phone: "",
+    password: "StrongPassword1!"
+  }, { sendRegistrationOtp });
+  const user = await User.findOne({ email: "member@test.local" });
+  const challenge = await EmailVerification.findOne({ userId: user._id }).select("+tokenHash");
+
+  assert.equal(result.email, "member@test.local");
+  assert.equal("otp" in result, false);
+  assert.equal(user.role, "MEMBER");
+  assert.equal(user.accountStatus, "PENDING_VERIFICATION");
+  assert.equal(user.emailVerified, false);
+  assert.equal(user.phone, null);
+  assert.equal(challenge.purpose, "REGISTRATION");
+  assert.equal(challenge.method, "OTP");
+  assert.ok(challenge.expiresAt <= new Date(Date.now() + 5 * 60 * 1000));
+  assert.notEqual(challenge.tokenHash, deliveredOtp);
+  assert.equal(await Member.countDocuments({ linkedUserId: user._id }), 0);
+});
+
+test("registration accepts both email and a valid optional mobile number", async () => {
+  await registerPublicAccount({
+    fullName: "Phone Member",
+    email: "phone-member@test.local",
     phone: "9876543210",
     password: "StrongPassword1!"
+  }, { sendRegistrationOtp });
+  const user = await User.findOne({ email: "phone-member@test.local" });
+  assert.equal(user.phone, "+919876543210");
+  assert.equal(user.phoneVerified, false);
+});
+
+test("email verification links attach registration to an existing committee record without deleting it", async () => {
+  const creator = await User.create({
+    fullName: "Historical Record Creator",
+    email: "historical-creator@test.local",
+    passwordHash: "unused",
+    role: "ADMIN",
+    accountStatus: "ACTIVE",
+    emailVerified: true
   });
-  const challenge = await RegistrationChallenge.findOne({ phone: "+919876543210" }).select("+otpHash");
-  assert.ok(challenge.expiresAt <= new Date(Date.now() + 5 * 60 * 1000));
+  const historicalMember = await Member.create({
+    fullName: "Historical Committee Member",
+    membershipNumber: "BC-2027-9901",
+    email: "history@test.local",
+    phone: "+919876543210",
+    address: "Historical address",
+    status: "ACTIVE",
+    createdBy: creator._id,
+    updatedBy: creator._id
+  });
+  await registerPublicAccount({
+    fullName: "New Account Name",
+    email: "history@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  }, { sendRegistrationOtp });
+  const verificationCode = deliveredOtp;
+  const result = await verifyRegistrationOtp({ email: "history@test.local", otp: verificationCode });
+  const preservedMember = await Member.findById(historicalMember._id);
 
-  await assert.rejects(
-    resendRegistrationOtp({ phone: "9876543210" }),
-    /wait/
-  );
-  challenge.resendAfter = new Date(0);
-  challenge.attemptsRemaining = 1;
-  challenge.otpHash = crypto.createHmac("sha256", process.env.OTP_HASH_SECRET).update("123456").digest("hex");
-  await challenge.save();
+  assert.equal(preservedMember.membershipNumber, "BC-2027-9901");
+  assert.equal(preservedMember.fullName, "Historical Committee Member");
+  assert.equal(preservedMember.linkedUserId.toString(), result.user._id.toString());
+  assert.equal(await Member.countDocuments({ email: "history@test.local" }), 1);
+});
 
+test("registration requires a valid email and rejects duplicate normalized addresses", async () => {
   await assert.rejects(
-    verifyRegistrationOtp({ phone: "9876543210", otp: "000000" }),
-    /0 attempts remaining/
+    registerPublicAccount({ fullName: "Missing Email", email: "", phone: "", password: "StrongPassword1!" }, { sendRegistrationOtp }),
+    /valid email/
   );
+  await registerPublicAccount({
+    fullName: "First Member",
+    email: "DUPLICATE@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  }, { sendRegistrationOtp });
   await assert.rejects(
-    verifyRegistrationOtp({ phone: "9876543210", otp: "123456" }),
-    /Maximum OTP attempts/
+    registerPublicAccount({
+      fullName: "Second Member",
+      email: "duplicate@test.local",
+      phone: "",
+      password: "StrongPassword1!"
+    }, { sendRegistrationOtp }),
+    /already exists/
   );
+  assert.equal(await User.countDocuments({ email: "duplicate@test.local" }), 1);
+});
 
-  await RegistrationChallenge.deleteMany({});
+test("registration OTP rejects wrong codes, limits attempts and prevents reuse", async () => {
+  await registerPublicAccount({
+    fullName: "Attempt Member",
+    email: "attempts@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  }, { sendRegistrationOtp });
+
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    await assert.rejects(
+      verifyRegistrationOtp({ email: "attempts@test.local", otp: "000000" }),
+      /incorrect/
+    );
+  }
+  await assert.rejects(
+    verifyRegistrationOtp({ email: "attempts@test.local", otp: "000000" }),
+    /Maximum verification attempts/
+  );
+  await assert.rejects(
+    verifyRegistrationOtp({ email: "attempts@test.local", otp: deliveredOtp }),
+    /Maximum verification attempts/
+  );
+});
+
+test("registration OTP expires and can be consumed only once", async () => {
   await registerPublicAccount({
     fullName: "Expiry Member",
-    email: null,
-    phone: "9876543211",
+    email: "expired@test.local",
+    phone: "",
     password: "StrongPassword1!"
-  });
-  const expired = await RegistrationChallenge.findOne({ phone: "+919876543211" });
+  }, { sendRegistrationOtp });
+  const expired = await EmailVerification.findOne({ email: "expired@test.local" });
   expired.expiresAt = new Date(0);
   await expired.save();
   await assert.rejects(
-    verifyRegistrationOtp({ phone: "9876543211", otp: "123456" }),
+    verifyRegistrationOtp({ email: "expired@test.local", otp: deliveredOtp }),
     /expired/
   );
+
+  await registerPublicAccount({
+    fullName: "Single Use Member",
+    email: "single-use@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  }, { sendRegistrationOtp });
+  const code = deliveredOtp;
+  const result = await verifyRegistrationOtp({ email: "single-use@test.local", otp: code });
+  assert.equal(result.user.emailVerified, true);
+  assert.equal(result.user.accountStatus, "ACTIVE");
+  assert.equal(result.isNewRegistration, true);
+  await assert.rejects(
+    verifyRegistrationOtp({ email: "single-use@test.local", otp: code }),
+    /invalid or expired/
+  );
+  assert.equal(await Member.countDocuments({ linkedUserId: result.user._id }), 1);
+});
+
+test("registration resend cooldown invalidates the previous code and caps sends", async () => {
+  await registerPublicAccount({
+    fullName: "Resend Member",
+    email: "resend@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  }, { sendRegistrationOtp });
+  const previousCode = deliveredOtp;
+  await assert.rejects(
+    resendRegistrationOtp({ email: "resend@test.local" }, { sendRegistrationOtp }),
+    /wait/
+  );
+  let challenge = await EmailVerification.findOne({ email: "resend@test.local" });
+  challenge.resendAfter = new Date(0);
+  await challenge.save();
+  await resendRegistrationOtp({ email: "resend@test.local" }, { sendRegistrationOtp });
+  const currentCode = deliveredOtp;
+  assert.notEqual(currentCode, previousCode);
+  await assert.rejects(
+    verifyRegistrationOtp({ email: "resend@test.local", otp: previousCode }),
+    /incorrect/
+  );
+  assert.equal((await EmailVerification.findOne({ email: "resend@test.local" })).sendCount, 2);
+
+  for (let send = 0; send < 3; send += 1) {
+    challenge = await EmailVerification.findOne({ email: "resend@test.local" });
+    challenge.resendAfter = new Date(0);
+    await challenge.save();
+    await resendRegistrationOtp({ email: "resend@test.local" }, { sendRegistrationOtp });
+  }
+  challenge = await EmailVerification.findOne({ email: "resend@test.local" });
+  challenge.resendAfter = new Date(0);
+  await challenge.save();
+  await assert.rejects(
+    resendRegistrationOtp({ email: "resend@test.local" }, { sendRegistrationOtp }),
+    /Too many OTP requests/
+  );
+});
+
+test("unverified accounts cannot log in; verified accounts can", async () => {
+  await registerPublicAccount({
+    fullName: "Login Member",
+    email: "login@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  }, { sendRegistrationOtp });
+  await assert.rejects(
+    login({ email: "login@test.local", password: "StrongPassword1!" }),
+    (error) => error.code === "EMAIL_NOT_VERIFIED"
+  );
+  const code = deliveredOtp;
+  await verifyRegistrationOtp({ email: "login@test.local", otp: code });
+  const user = await login({ email: "login@test.local", password: "StrongPassword1!" });
+  assert.equal(user.emailVerified, true);
+  assert.equal(user.accountStatus, "ACTIVE");
+});
+
+test("password reset remains available after email verification enforcement", async () => {
+  const user = await User.create({
+    fullName: "Password Reset Member",
+    email: "password-reset@test.local",
+    passwordHash: await hashPassword("StrongPassword1!"),
+    role: "MEMBER",
+    accountStatus: "ACTIVE",
+    emailVerified: true
+  });
+  const resetToken = await requestPasswordReset(user.email);
+  assert.ok(resetToken);
+  await resetPassword(resetToken, "NewStrongPassword2!");
+  assert.equal(await login({ email: user.email, password: "StrongPassword1!" }), null);
+  assert.equal((await login({ email: user.email, password: "NewStrongPassword2!" }))._id.toString(), user._id.toString());
 });
 
 test("email verification requires verification and blocks duplicate verified emails", async () => {
@@ -110,6 +320,6 @@ test("email verification requires verification and blocks duplicate verified ema
   });
   await assert.rejects(
     requestEmailVerification(second._id, "member@test.local"),
-    /already verified/
+    /already used/
   );
 });

@@ -150,7 +150,7 @@ function SettingsContent() {
       <section className="rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
         <h2 className="font-bold">Email verification</h2>
         <form onSubmit={saveEmail} className="mt-4 grid gap-4">
-          <Input label="Email (optional)" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+          <Input label="Email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
           <p className="text-xs text-[var(--color-muted)]">
             Status: {user?.emailStatus || "NOT_PROVIDED"} {user?.emailVerified ? "(verified)" : ""}
           </p>
