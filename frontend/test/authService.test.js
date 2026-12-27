@@ -105,11 +105,14 @@ test("login and registration set the marker and logout clears it", async () => {
   const originalFetch = globalThis.fetch;
   const restoreDocument = installCookieJar();
   const { login, register, logout, hasSessionMarker } = await import("../src/services/authService.js");
-  globalThis.fetch = async (_url, options = {}) => ({
-    ok: true,
-    status: options.method === "POST" ? 200 : 200,
-    json: async () => ({ success: true, data: { user: { role: "MEMBER" } } })
-  });
+  globalThis.fetch = async (url, options = {}) => {
+    if (url.endsWith("/health")) document.cookie = "pujaconnect_csrf=auth-csrf-token; Path=/";
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: { user: { role: "MEMBER" } } })
+    };
+  };
 
   try {
     await login("member@test.local", "StrongPassword1!");
@@ -118,6 +121,38 @@ test("login and registration set the marker and logout clears it", async () => {
     assert.equal(hasSessionMarker(), true);
     await logout();
     assert.equal(hasSessionMarker(), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreDocument();
+  }
+});
+
+test("profile mutations and photo uploads send the CSRF cookie token", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreDocument = installCookieJar();
+  const { updateMyProfile, uploadMyProfilePhoto, removeMyProfilePhoto } = await import("../src/services/authService.js");
+  document.cookie = "pujaconnect_csrf=profile-csrf-token; Path=/";
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: { user: { id: "member-1" } } })
+    };
+  };
+
+  try {
+    await updateMyProfile({ fullName: "Member" });
+    await uploadMyProfilePhoto(new Blob(["photo"], { type: "image/png" }));
+    await removeMyProfilePhoto();
+    assert.deepEqual(requests.map(({ options }) => options.method), ["PATCH", "POST", "DELETE"]);
+    for (const { options } of requests) {
+      assert.equal(options.headers["X-CSRF-Token"], "profile-csrf-token");
+      assert.equal(options.credentials, "include");
+    }
+    assert.match(requests[1].url, /\/auth\/me\/profile-photo$/);
+    assert.equal(requests[1].options.body instanceof FormData, true);
   } finally {
     globalThis.fetch = originalFetch;
     restoreDocument();

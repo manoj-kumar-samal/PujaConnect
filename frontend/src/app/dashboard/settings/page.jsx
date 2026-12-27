@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { useAuth } from "@/context/AuthContext";
+import { apiMediaUrl } from "@/services/apiClient";
 import { changePassword } from "@/services/authService";
 import { Input } from "@/components/common/Input";
 import { Button } from "@/components/common/Button";
@@ -75,7 +76,7 @@ function SettingsContent() {
   }
 
   const photoUrl = preview || (user?.profilePhotoUrl
-    ? (user.profilePhotoUrl.startsWith("/") ? `${process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1$/, "") || "http://localhost:5000"}${user.profilePhotoUrl}` : user.profilePhotoUrl)
+    ? apiMediaUrl(user.profilePhotoUrl)
     : "");
 
   return (

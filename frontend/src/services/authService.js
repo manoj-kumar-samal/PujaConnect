@@ -1,4 +1,4 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api/v1";
+import { API_URL, csrfHeaders } from "./apiClient.js";
 const SESSION_MARKER = "pujaconnect_session";
 
 function markerCookieAttributes() {
@@ -22,14 +22,7 @@ export function clearSessionMarker() {
 }
 
 async function request(path, options = {}) {
-  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
-  const csrfCookie = typeof document !== "undefined"
-    ? document.cookie.split("; ").find((item) => item.startsWith("pujaconnect_csrf="))
-    : null;
-  if (csrfCookie && options.method && options.method !== "GET") {
-    headers["X-CSRF-Token"] = decodeURIComponent(csrfCookie.split("=")[1]);
-  }
-
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}), ...await csrfHeaders(options.method) };
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
     headers,
@@ -126,14 +119,11 @@ export async function updateMyProfile(changes) {
 }
 
 export async function uploadMyProfilePhoto(file) {
-  const csrfCookie = typeof document !== "undefined"
-    ? document.cookie.split("; ").find((item) => item.startsWith("pujaconnect_csrf="))
-    : null;
   const form = new FormData();
   form.append("photo", file);
   const response = await fetch(`${API_URL}/auth/me/profile-photo`, {
     method: "POST",
-    headers: csrfCookie ? { "X-CSRF-Token": decodeURIComponent(csrfCookie.split("=")[1]) } : {},
+    headers: await csrfHeaders("POST"),
     credentials: "include",
     body: form
   });

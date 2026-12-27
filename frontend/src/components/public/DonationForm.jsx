@@ -5,6 +5,7 @@ import { Input } from "@/components/common/Input";
 import { Button } from "@/components/common/Button";
 import { Card } from "@/components/common/Card";
 import { useLanguage } from "@/i18n/LanguageContext";
+import { API_URL, csrfHeaders } from "@/services/apiClient";
 
 export function DonationForm() {
   const { language, tUi } = useLanguage();
@@ -60,12 +61,10 @@ export function DonationForm() {
     }
 
     try {
-      const csrfCookie = document.cookie.split("; ").find((item) => item.startsWith("pujaconnect_csrf="));
-      const csrfToken = csrfCookie ? decodeURIComponent(csrfCookie.split("=")[1]) : "";
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api/v1"}/donations/public/upi`, {
+      const response = await fetch(`${API_URL}/donations/public/upi`, {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+        headers: { "Content-Type": "application/json", ...await csrfHeaders("POST") },
         body: JSON.stringify({
           donorName: donorName.trim(),
           donorPhone: phone.trim(),

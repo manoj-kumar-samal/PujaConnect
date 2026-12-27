@@ -13,6 +13,7 @@ import { localizedText } from "@/i18n/localizedText";
 import { eventService } from "@/services/eventTaskService";
 import { announcementService } from "@/services/announcementNotificationService";
 import { galleryService, galleryMediaUrl } from "@/services/galleryService";
+import { apiMediaUrl } from "@/services/apiClient";
 import { memberService } from "@/services/memberService";
 import { formatDate } from "@/utils/format";
 
@@ -31,8 +32,7 @@ export function HomePageContent() {
   function memberPhotoUrl(member) {
     if (!member.profilePhotoUrl) return null;
     if (/^https?:\/\//i.test(member.profilePhotoUrl)) return member.profilePhotoUrl;
-    const apiOrigin = process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1$/, "") || "http://localhost:5000";
-    return `${apiOrigin}${member.profilePhotoUrl}`;
+    return apiMediaUrl(member.profilePhotoUrl);
   }
 
   function scrollMemberPage(page) {

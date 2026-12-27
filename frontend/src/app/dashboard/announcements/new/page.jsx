@@ -10,6 +10,7 @@ import { Button } from "@/components/common/Button";
 import { useAuth } from "@/context/AuthContext";
 import { announcementService } from "@/services/announcementNotificationService";
 import { useLanguage } from "@/i18n/LanguageContext";
+import { API_URL } from "@/services/apiClient";
 
 function NewAnnouncementContent() {
   const { tUi } = useLanguage();
@@ -20,7 +21,7 @@ function NewAnnouncementContent() {
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     if (user?.role === "ADMIN" || user?.role === "SECRETARY") {
-      fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api/v1"}/announcements/audience-users`, { credentials: "include", cache: "no-store" })
+      fetch(`${API_URL}/announcements/audience-users`, { credentials: "include", cache: "no-store" })
         .then((response) => response.json()).then((payload) => setUsers(payload.data?.users || [])).catch(() => setUsers([]));
     }
   }, [user?.role]);

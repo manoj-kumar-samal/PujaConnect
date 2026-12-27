@@ -7,6 +7,7 @@ import { Logo } from "@/components/common/Logo";
 import { Container } from "@/components/common/Container";
 import { Button } from "@/components/common/Button";
 import { useAuth } from "@/context/AuthContext";
+import { apiMediaUrl } from "@/services/apiClient";
 import { usePathname } from "next/navigation";
 
 const links = [
@@ -68,7 +69,7 @@ export function PublicHeader() {
           {user ? (
             <>
               {user.profilePhotoUrl ? (
-                <img src={user.profilePhotoUrl.startsWith("/") ? `${process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1$/, "") || "http://localhost:5000"}${user.profilePhotoUrl}` : user.profilePhotoUrl} alt={user.fullName} className="h-9 w-9 rounded-full object-cover" />
+                <img src={apiMediaUrl(user.profilePhotoUrl)} alt={user.fullName} className="h-9 w-9 rounded-full object-cover" />
               ) : (
                 <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--color-primary-light)] text-xs font-bold text-[var(--color-primary-dark)]">{user.fullName?.charAt(0)?.toUpperCase() || "U"}</span>
               )}

@@ -1,16 +1,9 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api/v1";
-
-function csrfHeaders() {
-  const csrfCookie = typeof document !== "undefined"
-    ? document.cookie.split("; ").find((item) => item.startsWith("pujaconnect_csrf="))
-    : null;
-  return csrfCookie ? { "X-CSRF-Token": decodeURIComponent(csrfCookie.split("=")[1]) } : {};
-}
+import { API_URL, apiMediaUrl, csrfHeaders } from "./apiClient.js";
 
 async function request(path, options = {}) {
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
-    headers: { ...(options.headers || {}), ...csrfHeaders() },
+    headers: { ...(options.headers || {}), ...await csrfHeaders(options.method) },
     credentials: "include",
     cache: "no-store"
   });
@@ -20,8 +13,7 @@ async function request(path, options = {}) {
 }
 
 export function galleryMediaUrl(fileUrl) {
-  if (!fileUrl || /^https?:\/\//i.test(fileUrl)) return fileUrl;
-  return new URL(fileUrl, new URL(API_URL).origin).toString();
+  return apiMediaUrl(fileUrl);
 }
 
 export const galleryService = {
