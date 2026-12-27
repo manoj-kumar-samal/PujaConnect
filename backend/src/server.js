@@ -25,6 +25,8 @@ import { galleryRouter } from "./routes/gallery.routes.js";
 
 const app = express();
 
+// Render's public load balancer is the single trusted hop.
+app.set("trust proxy", env.NODE_ENV === "production" ? 1 : false);
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 app.use(cors({ origin: env.CORS_ORIGIN, credentials: true }));
 app.use(cookieParser());

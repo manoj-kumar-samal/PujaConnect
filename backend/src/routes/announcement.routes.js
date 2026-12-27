@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { authenticate, authorizePermissions } from "../middleware/auth.middleware.js";
+import { rateLimitKeyGenerator } from "../middleware/rateLimitKeyGenerator.js";
 import {
   listAnnouncements,
   getAnnouncement,
@@ -24,6 +25,7 @@ announcementRouter.get("/public/:id", publicAnnouncement);
 announcementRouter.use(authenticate);
 
 const managementLimiter = rateLimit({
+  keyGenerator: rateLimitKeyGenerator,
   windowMs: 15 * 60 * 1000,
   limit: 60,
   standardHeaders: "draft-8",

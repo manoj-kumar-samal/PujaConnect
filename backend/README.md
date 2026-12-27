@@ -24,6 +24,10 @@ Email changes in Settings continue to use a separate single-use verification lin
 
 Do not set `EMAIL_PROVIDER=disabled` in production. In development, registration requires Gmail API configuration to send a code; with the provider disabled, registration remains pending and the API reports the delivery configuration error. Existing users are not automatically verified or deleted. Users with an unverified account can request a code from the sign-in screen.
 
+## Render proxy and rate limiting
+
+Render's web-service load balancer is the single trusted proxy hop. In production, Express trusts one hop only; rate-limit keys use the resulting `req.ip` and ignore the RFC `Forwarded` header. Do not set `trust proxy` to `true` or increase the hop count without verifying the deployment topology.
+
 ## Persistent media storage
 
 Render's local filesystem is ephemeral. Configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` for persistent gallery and profile uploads. Uploads are signed by the backend; the API secret is never returned to the frontend. In production, uploads are rejected when these credentials are not configured; local files are used only for development/test. The API key and secret are also used for signed media deletion.

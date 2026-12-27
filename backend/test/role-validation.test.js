@@ -1,5 +1,6 @@
 import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import mongoose from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import supertest from "supertest";
@@ -333,6 +334,13 @@ test("public registration requires email and activates only after OTP verificati
   assert.equal(pendingUser.accountStatus, "PENDING_VERIFICATION");
   assert.equal(pendingUser.emailVerified, false);
   assert.equal(await Member.countDocuments({ linkedUserId: pendingUser._id }), 0);
+  const challenge = await EmailVerification.findOne({ userId: pendingUser._id }).select("+tokenHash");
+  assert.ok(challenge);
+  assert.ok(
+    challenge.tokenHash === crypto.createHmac("sha256", process.env.OTP_HASH_SECRET)
+      .update(deliveredRegistrationOtp)
+      .digest("hex")
+  );
   const beforeLogin = await request.post("/api/v1/auth/login").send({
     email: "public-member@test.local",
     password: "StrongPassword1!"
@@ -342,6 +350,10 @@ test("public registration requires email and activates only after OTP verificati
   const blockedDashboard = await request.get("/api/v1/auth/me")
     .set(auth(createToken(pendingUser)));
   assert.equal(blockedDashboard.status, 401);
+
+  const incorrectOtp = await completeRegistration(request, "public-member@test.local", "000000");
+  assert.equal(incorrectOtp.status, 400);
+  assert.equal(incorrectOtp.body.message, "Verification code is incorrect");
 
   const verified = await completeRegistration(request, "public-member@test.local");
   assert.equal(verified.status, 201);
@@ -374,6 +386,28 @@ test("public registration requires email and activates only after OTP verificati
   });
   assert.equal(login.status, 200);
   assert.equal(login.body.data.user.role, "MEMBER");
+});
+
+test("verification endpoint rejects an expired OTP with a client error", async () => {
+  await registerWithTestEmail({
+    fullName: "Expired API OTP Member",
+    email: "expired-api-otp@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  });
+  const challenge = await EmailVerification.findOne({ email: "expired-api-otp@test.local" });
+  challenge.expiresAt = new Date(0);
+  await challenge.save();
+
+  const response = await completeRegistration(request, "expired-api-otp@test.local");
+  assert.equal(response.status, 400);
+  assert.equal(response.body.message, "Verification code has expired");
+});
+
+test("verification endpoint reports a missing OTP challenge as a client error", async () => {
+  const response = await completeRegistration(request, "missing-challenge@test.local", "123456");
+  assert.equal(response.status, 400);
+  assert.equal(response.body.message, "Verification code is invalid or expired");
 });
 
 test("ADMIN members includes an unverified MEMBER account without a member record", async () => {

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
+import { rateLimitKeyGenerator } from "../middleware/rateLimitKeyGenerator.js";
 import {
   loginController,
   registerController,
@@ -28,6 +29,7 @@ import multer from "multer";
 export const authRouter = Router();
 
 const loginLimiter = rateLimit({
+  keyGenerator: rateLimitKeyGenerator,
   windowMs: 15 * 60 * 1000,
   limit: 10,
   standardHeaders: "draft-8",
@@ -36,6 +38,7 @@ const loginLimiter = rateLimit({
 });
 
 const registerLimiter = rateLimit({
+  keyGenerator: rateLimitKeyGenerator,
   windowMs: 15 * 60 * 1000,
   limit: process.env.NODE_ENV === "test" ? 100 : 5,
   standardHeaders: "draft-8",
@@ -44,6 +47,7 @@ const registerLimiter = rateLimit({
 });
 
 const registrationOtpLimiter = rateLimit({
+  keyGenerator: rateLimitKeyGenerator,
   windowMs: 15 * 60 * 1000,
   limit: process.env.NODE_ENV === "test" ? 100 : 15,
   standardHeaders: "draft-8",
@@ -52,6 +56,7 @@ const registrationOtpLimiter = rateLimit({
 });
 
 const resetLimiter = rateLimit({
+  keyGenerator: rateLimitKeyGenerator,
   windowMs: 15 * 60 * 1000,
   limit: 5,
   standardHeaders: "draft-8",
