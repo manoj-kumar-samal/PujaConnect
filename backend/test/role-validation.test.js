@@ -567,6 +567,109 @@ test("verification restores challenge and all account writes when registration a
   assert.equal(await AuditLog.countDocuments({ action: "USER_PUBLIC_REGISTRATION", targetId: retried.body.data.user.id }), 1);
 });
 
+test("linked member email conflicts are diagnosed without exposing key values or changing the record", async () => {
+  const owner = await User.create({
+    fullName: "Existing Account Owner",
+    email: "existing-account-owner@test.local",
+    passwordHash: "unused",
+    role: "MEMBER",
+    accountStatus: "ACTIVE",
+    emailVerified: true
+  });
+  const existingMember = await Member.create({
+    fullName: "Existing Linked Member",
+    membershipNumber: "BC-2026-9101",
+    email: "linked-email-conflict@test.local",
+    address: "Existing address",
+    status: "ACTIVE",
+    linkedUserId: owner._id,
+    createdBy: owner._id,
+    updatedBy: owner._id
+  });
+  await registerWithTestEmail({
+    fullName: "Conflicting Registration",
+    email: "linked-email-conflict@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  });
+
+  const originalConsoleError = console.error;
+  const loggedErrors = [];
+  console.error = (entry) => loggedErrors.push(String(entry));
+  let response;
+  try {
+    response = await completeRegistration(request, "linked-email-conflict@test.local");
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  assert.equal(response.status, 409);
+  assert.equal(response.body.message, "An existing member record conflicts with this registration");
+  const diagnostic = loggedErrors.map((entry) => JSON.parse(entry))
+    .find((entry) => entry.stage === "member.create" && entry.errorCode === 11000);
+  assert.ok(diagnostic);
+  assert.deepEqual(diagnostic.keyPatternFields, ["email"]);
+  assert.equal(diagnostic.indexName, "email_1");
+  assert.equal(JSON.stringify(diagnostic).includes("linked-email-conflict@test.local"), false);
+  assert.equal(JSON.stringify(diagnostic).includes("keyValue"), false);
+  assert.ok(await EmailVerification.exists({ email: "linked-email-conflict@test.local" }));
+  assert.equal(await Member.countDocuments({ email: "linked-email-conflict@test.local" }), 1);
+  const unchangedMember = await Member.findById(existingMember._id);
+  assert.equal(unchangedMember.linkedUserId.toString(), owner._id.toString());
+  assert.equal(unchangedMember.fullName, "Existing Linked Member");
+  assert.equal((await User.findOne({ email: "linked-email-conflict@test.local" })).accountStatus, "PENDING_VERIFICATION");
+});
+
+test("member phone conflicts report only safe duplicate-key metadata", async () => {
+  const owner = await User.create({
+    fullName: "Existing Phone Owner",
+    email: "existing-phone-owner@test.local",
+    passwordHash: "unused",
+    role: "MEMBER",
+    accountStatus: "ACTIVE",
+    emailVerified: true
+  });
+  const existingMember = await Member.create({
+    fullName: "Existing Phone Member",
+    membershipNumber: "BC-2026-9102",
+    email: "existing-phone-member@test.local",
+    phone: "+919876543210",
+    address: "Existing address",
+    status: "ACTIVE",
+    linkedUserId: owner._id,
+    createdBy: owner._id,
+    updatedBy: owner._id
+  });
+  await registerWithTestEmail({
+    fullName: "Phone Conflict Registration",
+    email: "phone-conflict@test.local",
+    phone: "9876543210",
+    password: "StrongPassword1!"
+  });
+
+  const originalConsoleError = console.error;
+  const loggedErrors = [];
+  console.error = (entry) => loggedErrors.push(String(entry));
+  let response;
+  try {
+    response = await completeRegistration(request, "phone-conflict@test.local");
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  assert.equal(response.status, 409);
+  const diagnostic = loggedErrors.map((entry) => JSON.parse(entry))
+    .find((entry) => entry.stage === "member.create" && entry.errorCode === 11000);
+  assert.ok(diagnostic);
+  assert.deepEqual(diagnostic.keyPatternFields, ["phone"]);
+  assert.equal(diagnostic.indexName, "phone_1");
+  assert.equal(JSON.stringify(diagnostic).includes("+919876543210"), false);
+  assert.equal(JSON.stringify(diagnostic).includes("keyValue"), false);
+  assert.ok(await EmailVerification.exists({ email: "phone-conflict@test.local" }));
+  assert.equal(await Member.countDocuments({ phone: "+919876543210" }), 1);
+  assert.equal((await Member.findById(existingMember._id)).linkedUserId.toString(), owner._id.toString());
+});
+
 test("concurrent valid OTP submissions create only one member and audit record", async () => {
   await registerWithTestEmail({
     fullName: "Concurrent Verification",

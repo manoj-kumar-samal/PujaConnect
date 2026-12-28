@@ -150,6 +150,42 @@ test("email verification links attach registration to an existing committee reco
   assert.equal(await Member.countDocuments({ email: "history@test.local" }), 1);
 });
 
+test("membership number generation skips values already used by existing members", async () => {
+  const creator = await User.create({
+    fullName: "Membership Number Creator",
+    email: "membership-number-creator@test.local",
+    passwordHash: "unused",
+    role: "ADMIN",
+    accountStatus: "ACTIVE",
+    emailVerified: true
+  });
+  const year = new Date().getUTCFullYear();
+  await Member.create({
+    fullName: "Existing Number Member",
+    membershipNumber: `BC-${year}-0001`,
+    email: "existing-number-member@test.local",
+    address: "Existing address",
+    status: "ACTIVE",
+    createdBy: creator._id,
+    updatedBy: creator._id
+  });
+
+  await registerPublicAccount({
+    fullName: "New Number Member",
+    email: "new-number-member@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  }, { sendRegistrationOtp });
+  const result = await verifyRegistrationOtp({
+    email: "new-number-member@test.local",
+    otp: deliveredOtp
+  });
+  const createdMember = await Member.findOne({ linkedUserId: result.user._id });
+
+  assert.equal(createdMember.membershipNumber, `BC-${year}-0002`);
+  assert.equal(await Member.countDocuments({ membershipNumber: `BC-${year}-0001` }), 1);
+});
+
 test("registration requires a valid email and rejects duplicate normalized addresses", async () => {
   await assert.rejects(
     registerPublicAccount({ fullName: "Missing Email", email: "", phone: "", password: "StrongPassword1!" }, { sendRegistrationOtp }),

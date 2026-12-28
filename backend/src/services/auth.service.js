@@ -19,6 +19,18 @@ function normalizeEmail(email) {
   return String(email || "").trim().toLowerCase();
 }
 
+async function withMemberWriteStage(correlationId, stage, operation) {
+  try {
+    return await withVerificationStage(correlationId, stage, operation);
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    const conflict = new Error("An existing member record conflicts with this registration");
+    conflict.statusCode = 409;
+    conflict.code = "MEMBER_RECORD_CONFLICT";
+    throw conflict;
+  }
+}
+
 function normalizePhone(phone) {
   if (!phone) return null;
   let digits = String(phone).replace(/\D/g, "");
@@ -191,7 +203,7 @@ export async function verifyRegistrationOtp(
             if (historicalMember) {
               historicalMember.linkedUserId = user._id;
               historicalMember.updatedBy = user._id;
-              await withVerificationStage(correlationId, "member.historical_link", () =>
+              await withMemberWriteStage(correlationId, "member.historical_link", () =>
                 historicalMember.save({ session })
               );
             } else {
@@ -199,7 +211,7 @@ export async function verifyRegistrationOtp(
               const membershipNumber = await withVerificationStage(correlationId, "member.number_generation", () =>
                 generateMembershipNumber(joiningDate, { session })
               );
-              await withVerificationStage(correlationId, "member.create", () =>
+              await withMemberWriteStage(correlationId, "member.create", () =>
                 Member.create([{
                   fullName: user.fullName,
                   phone: user.phone,
