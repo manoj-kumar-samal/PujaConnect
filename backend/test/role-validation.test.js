@@ -2,6 +2,7 @@ import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import mongoose from "mongoose";
+import { OAuth2Client } from "google-auth-library";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 import supertest from "supertest";
 import fs from "node:fs/promises";
@@ -35,9 +36,10 @@ const { Notification } = await import("../src/models/Notification.js");
 const { EmailVerification } = await import("../src/models/EmailVerification.js");
 const { AuditLog } = await import("../src/models/AuditLog.js");
 const { Counter } = await import("../src/models/Counter.js");
-const { registerPublicAccount } = await import("../src/services/auth.service.js");
+const { registerPublicAccount, requestPasswordReset } = await import("../src/services/auth.service.js");
 const { requestRegistrationEmailOtp } = await import("../src/services/email.service.js");
 const { getDashboardSummary } = await import("../src/services/dashboard.service.js");
+const { env } = await import("../src/config/env.js");
 const { hashPassword, verifyPassword } = await import("../src/utils/password.js");
 const { createToken } = await import("../src/middleware/auth.middleware.js");
 User.schema.path("emailVerified").default(true);
@@ -1242,18 +1244,56 @@ test("forgot-password response is generic and reset routes enforce the shared re
   });
   const unknown = await request.post("/api/v1/auth/forgot-password")
     .send({ email: "unregistered-reset@test.local" });
-  const registered = await request.post("/api/v1/auth/forgot-password")
-    .send({ email: user.email });
-
   assert.equal(unknown.status, 200);
-  assert.equal(registered.status, 200);
-  assert.equal(unknown.body.message, registered.body.message);
   assert.equal(unknown.body.message, "If the account exists, password reset instructions have been prepared.");
   assert.equal(unknown.body.developmentResetToken, undefined);
-  assert.equal(typeof registered.body.developmentResetToken, "string");
 
+  const envKeys = [
+    "NODE_ENV",
+    "EMAIL_PROVIDER",
+    "GOOGLE_OAUTH_CLIENT_ID",
+    "GOOGLE_OAUTH_CLIENT_SECRET",
+    "GOOGLE_OAUTH_REFRESH_TOKEN",
+    "EMAIL_FROM_ADDRESS",
+    "PUBLIC_WEBSITE_URL"
+  ];
+  const originalEnv = Object.fromEntries(envKeys.map((key) => [key, env[key]]));
+  const originalFetch = globalThis.fetch;
+  const originalSetCredentials = OAuth2Client.prototype.setCredentials;
+  const originalGetAccessToken = OAuth2Client.prototype.getAccessToken;
+  env.NODE_ENV = "production";
+  env.EMAIL_PROVIDER = "gmail-api";
+  env.GOOGLE_OAUTH_CLIENT_ID = "test-client-id";
+  env.GOOGLE_OAUTH_CLIENT_SECRET = "test-client-secret";
+  env.GOOGLE_OAUTH_REFRESH_TOKEN = "test-refresh-token";
+  env.EMAIL_FROM_ADDRESS = "sender@gmail.com";
+  env.PUBLIC_WEBSITE_URL = "https://pujaconnect.example";
+  OAuth2Client.prototype.setCredentials = function () {};
+  OAuth2Client.prototype.getAccessToken = async function () { return { token: "mock-access-token" }; };
+  globalThis.fetch = async (url) => {
+    assert.equal(url, "https://gmail.googleapis.com/gmail/v1/users/me/messages/send");
+    return { ok: true, async json() { return { id: "mock-message-id" }; } };
+  };
+  let registered;
+  try {
+    registered = await request.post("/api/v1/auth/forgot-password")
+      .send({ email: user.email });
+  } finally {
+    globalThis.fetch = originalFetch;
+    OAuth2Client.prototype.setCredentials = originalSetCredentials;
+    OAuth2Client.prototype.getAccessToken = originalGetAccessToken;
+    for (const key of envKeys) env[key] = originalEnv[key];
+  }
+
+  assert.equal(registered.status, 200);
+  assert.equal(registered.body.message, "Password reset instructions have been sent to r****t@test.local. Please check your inbox and spam folder. The reset link expires in 30 minutes.");
+  assert.equal(registered.body.data.maskedEmail, "r****t@test.local");
+  assert.equal(JSON.stringify(registered.body).includes(user.email), false);
+  assert.equal(registered.body.developmentResetToken, undefined);
+  assert.equal(registered.body.resetUrl, undefined);
+  const { developmentResetToken } = await requestPasswordReset(user.email);
   const reset = await request.post("/api/v1/auth/reset-password").send({
-    token: registered.body.developmentResetToken,
+    token: developmentResetToken,
     password: "manoj123"
   });
   assert.equal(reset.status, 200);
@@ -1261,8 +1301,10 @@ test("forgot-password response is generic and reset routes enforce the shared re
   assert.equal(await verifyPassword("manoj123", updatedUser.passwordHash), true);
 
   for (let index = 0; index < 2; index += 1) {
-    assert.equal((await request.post("/api/v1/auth/forgot-password")
-      .send({ email: `unknown-${index}@test.local` })).status, 200);
+    const additionalUnknown = await request.post("/api/v1/auth/forgot-password")
+      .send({ email: `unknown-${index}@test.local` });
+    assert.equal(additionalUnknown.status, 200);
+    assert.equal(additionalUnknown.body.message, unknown.body.message);
   }
   const overLimit = await request.post("/api/v1/auth/reset-password")
     .send({ token: "invalid-reset-token-with-enough-length", password: "NewStrongPassword2!" });

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 
 function installCookieJar() {
   const jar = new Map();
@@ -294,17 +295,19 @@ test("forgot and reset password call the matching APIs and clear the session mar
   document.cookie = "pujaconnect_csrf=reset-csrf; Path=/";
   setSessionMarker();
   const requests = [];
+  const confirmationMessage = "Password reset instructions have been sent to m****l@gmail.com. Please check your inbox and spam folder. The reset link expires in 30 minutes.";
   globalThis.fetch = async (url, options = {}) => {
     requests.push({ url, options });
     return {
       ok: true,
       status: 200,
-      json: async () => ({ success: true, message: "If the account exists, password reset instructions have been prepared." })
+      json: async () => ({ success: true, message: confirmationMessage })
     };
   };
 
   try {
-    await forgotPassword("member@example.test");
+    const forgotResult = await forgotPassword("member@example.test");
+    assert.equal(forgotResult.message, confirmationMessage);
     assert.equal(hasSessionMarker(), true);
     await resetPassword("opaque-reset-token", "NewStrongPassword2!");
     assert.equal(hasSessionMarker(), false);
@@ -319,6 +322,18 @@ test("forgot and reset password call the matching APIs and clear the session mar
     globalThis.fetch = originalFetch;
     restoreDocument();
   }
+});
+
+test("forgot-password page displays the backend message and reset password fields have show/hide controls", () => {
+  const forgotPage = fs.readFileSync(new URL("../src/app/forgot-password/page.jsx", import.meta.url), "utf8");
+  const resetPage = fs.readFileSync(new URL("../src/app/reset-password/page.jsx", import.meta.url), "utf8");
+  assert.equal(forgotPage.includes("setMessage(payload.message)"), true);
+  assert.equal(forgotPage.includes('setMessage(t("auth.resetRequestError"))'), true);
+  assert.equal(resetPage.includes('name="confirmPassword"'), true);
+  assert.equal(resetPage.includes("setShowPassword((value) => !value)"), true);
+  assert.equal(resetPage.includes("setShowConfirmPassword((value) => !value)"), true);
+  assert.equal(resetPage.includes('type={showPassword ? "text" : "password"}'), true);
+  assert.equal(resetPage.includes('type={showConfirmPassword ? "text" : "password"}'), true);
 });
 
 test("reset password rejects an unconfirmed response and preserves the session marker", async () => {

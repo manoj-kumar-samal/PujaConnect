@@ -16,6 +16,8 @@ function ResetPasswordContent() {
   const [message, setMessage] = useState("");
   const [passwordError, setPasswordError] = useState("");
   const [confirmPasswordError, setConfirmPasswordError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [resetSucceeded, setResetSucceeded] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
@@ -66,8 +68,24 @@ function ResetPasswordContent() {
     <AuthLayout title={t("auth.resetTitle")}>
       <form onSubmit={handleSubmit} noValidate className="grid gap-5">
         {!searchParams.get("token") && <Input label={t("auth.resetToken")} id="reset-token" name="token" />}
-        <Input label={t("auth.newPassword")} id="reset-password" name="password" type="password" autoComplete="new-password" minLength={8} maxLength={128} onChange={() => setPasswordError("")} error={passwordError} required />
-        <Input label={t("auth.confirmNewPassword")} id="confirm-reset-password" name="confirmPassword" type="password" autoComplete="new-password" minLength={8} maxLength={128} onChange={() => setConfirmPasswordError("")} error={confirmPasswordError} required />
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <label htmlFor="reset-password" className="text-sm font-semibold">{t("auth.newPassword")}</label>
+            <button type="button" onClick={() => setShowPassword((value) => !value)} className="text-xs font-bold text-[var(--color-primary)]">
+              {showPassword ? t("auth.hide") : t("auth.show")}
+            </button>
+          </div>
+          <Input id="reset-password" name="password" type={showPassword ? "text" : "password"} autoComplete="new-password" minLength={8} maxLength={128} onChange={() => setPasswordError("")} error={passwordError} required />
+        </div>
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <label htmlFor="confirm-reset-password" className="text-sm font-semibold">{t("auth.confirmNewPassword")}</label>
+            <button type="button" onClick={() => setShowConfirmPassword((value) => !value)} className="text-xs font-bold text-[var(--color-primary)]">
+              {showConfirmPassword ? t("auth.hide") : t("auth.show")}
+            </button>
+          </div>
+          <Input id="confirm-reset-password" name="confirmPassword" type={showConfirmPassword ? "text" : "password"} autoComplete="new-password" minLength={8} maxLength={128} onChange={() => setConfirmPasswordError("")} error={confirmPasswordError} required />
+        </div>
         <p className="text-xs text-[var(--color-muted)]">{t("auth.passwordPolicy")}</p>
         <Button type="submit" size="lg" disabled={loading || resetSucceeded}>{loading ? t("auth.resetting") : t("auth.resetTitle")}</Button>
         {message && <p className="text-sm" role="status">{message}</p>}

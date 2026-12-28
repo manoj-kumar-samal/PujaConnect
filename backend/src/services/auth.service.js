@@ -21,6 +21,13 @@ function normalizeEmail(email) {
   return String(email || "").trim().toLowerCase();
 }
 
+function maskEmailAddress(email) {
+  const [localPart, domain] = normalizeEmail(email).split("@");
+  if (!localPart || !domain) return null;
+  const lastCharacter = localPart.length > 1 ? localPart.at(-1) : "";
+  return `${localPart[0]}****${lastCharacter}@${domain}`;
+}
+
 function safePasswordResetDeliveryCode(error) {
   const code = typeof error?.code === "string" ? error.code.toUpperCase() : "";
   const knownCodes = new Set([
@@ -28,6 +35,7 @@ function safePasswordResetDeliveryCode(error) {
     "GOOGLE_ACCESS_TOKEN_MISSING",
     "GOOGLE_API_ERROR",
     "GMAIL_API_INVALID_RESPONSE",
+    "GMAIL_API_ACCEPTANCE_UNCONFIRMED",
     "INVALID_CLIENT",
     "INVALID_GRANT",
     "UNAUTHORIZED_CLIENT",
@@ -338,7 +346,7 @@ export async function requestPasswordReset(email, {
   config = env
 } = {}) {
   const user = await User.findOne({ email: normalizeEmail(email) }).select("+passwordResetTokenHash +passwordResetExpiresAt");
-  if (!user) return null;
+  if (!user) return { emailSent: false, maskedEmail: null };
 
   const rawToken = crypto.randomBytes(32).toString("hex");
   user.passwordResetTokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
@@ -346,11 +354,18 @@ export async function requestPasswordReset(email, {
   user.passwordResetExpiresAt = new Date(Date.now() + expiresMinutes * 60 * 1000);
   await user.save();
 
+  let emailSent = false;
   if (config.EMAIL_PROVIDER === "gmail-api") {
     const resetUrl = new URL("/reset-password", config.PUBLIC_WEBSITE_URL);
     resetUrl.searchParams.set("token", rawToken);
     try {
-      await sendEmail({ to: user.email, resetUrl: resetUrl.toString(), config });
+      const delivery = await sendEmail({ to: user.email, resetUrl: resetUrl.toString(), config });
+      if (!delivery?.accepted?.includes(user.email) || delivery.rejected?.length > 0) {
+        const error = new Error("Gmail API acceptance was not confirmed");
+        error.code = "GMAIL_API_ACCEPTANCE_UNCONFIRMED";
+        throw error;
+      }
+      emailSent = true;
     } catch (error) {
       const errorCode = safePasswordResetDeliveryCode(error);
       const errorClass = typeof error?.constructor?.name === "string" &&
@@ -370,7 +385,11 @@ export async function requestPasswordReset(email, {
     }
   }
 
-  return env.NODE_ENV === "production" ? null : rawToken;
+  return {
+    emailSent,
+    maskedEmail: emailSent ? maskEmailAddress(user.email) : null,
+    ...(env.NODE_ENV !== "production" ? { developmentResetToken: rawToken } : {})
+  };
 }
 
 export async function resetPassword(token, password) {

@@ -435,11 +435,19 @@ test("password reset remains available after email verification enforcement", as
     emailVerified: true
   });
   const sentEmails = [];
-  const resetToken = await requestPasswordReset(user.email, {
+  const resetRequest = await requestPasswordReset(user.email, {
     config: gmailApiConfig,
-    sendEmail: async (email) => sentEmails.push(email)
+    sendEmail: async (email) => {
+      sentEmails.push(email);
+      return { accepted: [email.to], rejected: [] };
+    }
   });
+  const resetToken = resetRequest.developmentResetToken;
   assert.ok(resetToken);
+  assert.equal(resetRequest.emailSent, true);
+  assert.equal(resetRequest.maskedEmail, "p****t@test.local");
+  assert.equal(resetRequest.email, undefined);
+  assert.equal(resetRequest.resetUrl, undefined);
   assert.equal(sentEmails.length, 1);
   assert.equal(sentEmails[0].to, user.email);
   const sentUrl = new URL(sentEmails[0].resetUrl);
@@ -451,17 +459,23 @@ test("password reset remains available after email verification enforcement", as
   assert.equal(pendingReset.passwordResetTokenHash, crypto.createHash("sha256").update(resetToken).digest("hex"));
   assert.notEqual(pendingReset.passwordResetTokenHash, resetToken);
   assert.ok(pendingReset.passwordResetExpiresAt > new Date(Date.now() + 29 * 60 * 1000));
-  assert.equal(await requestPasswordReset("unknown-password-reset@test.local", {
-    config: gmailApiConfig,
-    sendEmail: async (email) => sentEmails.push(email)
-  }), null);
-  assert.equal(sentEmails.length, 1);
-
-  const oldSession = createToken(user);
-  const replacementToken = await requestPasswordReset(user.email, {
+  const unknownReset = await requestPasswordReset("unknown-password-reset@test.local", {
     config: gmailApiConfig,
     sendEmail: async (email) => sentEmails.push(email)
   });
+  assert.equal(unknownReset.emailSent, false);
+  assert.equal(unknownReset.maskedEmail, null);
+  assert.equal(sentEmails.length, 1);
+
+  const oldSession = createToken(user);
+  const replacement = await requestPasswordReset(user.email, {
+    config: gmailApiConfig,
+    sendEmail: async (email) => {
+      sentEmails.push(email);
+      return { accepted: [email.to], rejected: [] };
+    }
+  });
+  const replacementToken = replacement.developmentResetToken;
   assert.notEqual(replacementToken, resetToken);
   await assert.rejects(resetPassword(resetToken, "welcome1"), /invalid or expired/);
 
@@ -513,7 +527,7 @@ test("expired password reset tokens cannot update the password", async () => {
     accountStatus: "ACTIVE",
     emailVerified: true
   });
-  const token = await requestPasswordReset(user.email);
+  const { developmentResetToken: token } = await requestPasswordReset(user.email);
   await User.updateOne({ _id: user._id }, { $set: { passwordResetExpiresAt: new Date(0) } });
   await assert.rejects(resetPassword(token, "NewStrongPassword2!"), /invalid or expired/);
   assert.equal(await login({ email: user.email, password: "StrongPassword1!" }) !== null, true);
@@ -568,7 +582,7 @@ test("a password reset token can only be consumed once under concurrent submissi
     accountStatus: "ACTIVE",
     emailVerified: true
   });
-  const token = await requestPasswordReset(user.email);
+  const { developmentResetToken: token } = await requestPasswordReset(user.email);
   const results = await Promise.allSettled([
     resetPassword(token, "NewStrongPassword2!"),
     resetPassword(token, "AnotherStrongPassword3!")

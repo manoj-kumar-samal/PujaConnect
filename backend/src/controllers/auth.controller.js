@@ -354,11 +354,18 @@ export async function updateLanguagePreferenceController(req, res, next) {
 export async function forgotPasswordController(req, res, next) {
   try {
     const input = validate(z.object({ email: z.string().email().trim().toLowerCase() }), req.body);
-    const developmentToken = await requestPasswordReset(input.email);
+    const resetRequest = await requestPasswordReset(input.email);
+    const maskedEmail = resetRequest?.emailSent ? resetRequest.maskedEmail : null;
+    const message = maskedEmail
+      ? `Password reset instructions have been sent to ${maskedEmail}. Please check your inbox and spam folder. The reset link expires in ${env.PASSWORD_RESET_EXPIRES_MINUTES} minutes.`
+      : "If the account exists, password reset instructions have been prepared.";
     res.json({
       success: true,
-      message: "If the account exists, password reset instructions have been prepared.",
-      ...(env.NODE_ENV !== "production" && developmentToken ? { developmentResetToken: developmentToken } : {})
+      message,
+      ...(maskedEmail ? { data: { maskedEmail } } : {}),
+      ...(env.NODE_ENV !== "production" && !resetRequest?.emailSent && resetRequest?.developmentResetToken
+        ? { developmentResetToken: resetRequest.developmentResetToken }
+        : {})
     });
   } catch (error) {
     next(error);
