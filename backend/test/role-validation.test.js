@@ -38,7 +38,7 @@ const { Counter } = await import("../src/models/Counter.js");
 const { registerPublicAccount } = await import("../src/services/auth.service.js");
 const { requestRegistrationEmailOtp } = await import("../src/services/email.service.js");
 const { getDashboardSummary } = await import("../src/services/dashboard.service.js");
-const { hashPassword } = await import("../src/utils/password.js");
+const { hashPassword, verifyPassword } = await import("../src/utils/password.js");
 const { createToken } = await import("../src/middleware/auth.middleware.js");
 User.schema.path("emailVerified").default(true);
 
@@ -1229,4 +1229,42 @@ test("ADMIN can promote and demote supported roles while unauthorized users cann
     .set(auth(adminToken))
     .send({ accountStatus: "INACTIVE" });
   assert.equal(selfDeactivation.status, 403);
+});
+
+test("forgot-password response is generic and reset routes enforce the shared request limit", async () => {
+  const user = await User.create({
+    fullName: "Reset Request Member",
+    email: "reset-request@test.local",
+    passwordHash: await hashPassword("StrongPassword1!"),
+    role: "MEMBER",
+    accountStatus: "ACTIVE",
+    emailVerified: true
+  });
+  const unknown = await request.post("/api/v1/auth/forgot-password")
+    .send({ email: "unregistered-reset@test.local" });
+  const registered = await request.post("/api/v1/auth/forgot-password")
+    .send({ email: user.email });
+
+  assert.equal(unknown.status, 200);
+  assert.equal(registered.status, 200);
+  assert.equal(unknown.body.message, registered.body.message);
+  assert.equal(unknown.body.message, "If the account exists, password reset instructions have been prepared.");
+  assert.equal(unknown.body.developmentResetToken, undefined);
+  assert.equal(typeof registered.body.developmentResetToken, "string");
+
+  const reset = await request.post("/api/v1/auth/reset-password").send({
+    token: registered.body.developmentResetToken,
+    password: "manoj123"
+  });
+  assert.equal(reset.status, 200);
+  const updatedUser = await User.findById(user._id).select("+passwordHash");
+  assert.equal(await verifyPassword("manoj123", updatedUser.passwordHash), true);
+
+  for (let index = 0; index < 2; index += 1) {
+    assert.equal((await request.post("/api/v1/auth/forgot-password")
+      .send({ email: `unknown-${index}@test.local` })).status, 200);
+  }
+  const overLimit = await request.post("/api/v1/auth/reset-password")
+    .send({ token: "invalid-reset-token-with-enough-length", password: "NewStrongPassword2!" });
+  assert.equal(overLimit.status, 429);
 });

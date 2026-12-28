@@ -157,7 +157,7 @@ export default function RegisterPage() {
               {showPassword ? t("auth.hide") : t("auth.show")}
             </button>
           </div>
-          <Input id="register-password" name="password" type={showPassword ? "text" : "password"} value={form.password} onChange={updateField} autoComplete="new-password" error={fieldErrors.password} />
+          <Input id="register-password" name="password" type={showPassword ? "text" : "password"} value={form.password} onChange={updateField} autoComplete="new-password" minLength={8} maxLength={128} error={fieldErrors.password} />
           <p className="mt-2 text-xs text-[var(--color-muted)]">{t("auth.passwordPolicy")}</p>
         </div>
         <div>
@@ -167,7 +167,7 @@ export default function RegisterPage() {
               {showConfirmPassword ? t("auth.hide") : t("auth.show")}
             </button>
           </div>
-          <Input id="register-confirm-password" name="confirmPassword" type={showConfirmPassword ? "text" : "password"} value={form.confirmPassword} onChange={updateField} autoComplete="new-password" error={fieldErrors.confirmPassword} />
+          <Input id="register-confirm-password" name="confirmPassword" type={showConfirmPassword ? "text" : "password"} value={form.confirmPassword} onChange={updateField} autoComplete="new-password" maxLength={128} error={fieldErrors.confirmPassword} />
         </div>
         {serverError && <p className="text-sm font-semibold text-[var(--color-error)]" role="alert">{serverError}</p>}
         <Button type="submit" size="lg" disabled={loading}>{loading ? t("auth.registering") : t("auth.register")}</Button>

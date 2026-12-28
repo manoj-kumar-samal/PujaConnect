@@ -28,11 +28,11 @@ const loginSchema = z.object({
 }).strict().refine((input) => input.identifier || input.email, "Email or mobile number is required");
 const resetSchema = z.object({
   token: z.string().min(32).max(128),
-  password: z.string().min(12).max(128)
+  password: z.string().min(8).max(128)
 });
 const changeSchema = z.object({
   currentPassword: z.string().min(1).max(128),
-  newPassword: z.string().min(12).max(128),
+  newPassword: z.string().min(8).max(128),
   confirmPassword: z.string().min(1).max(128).optional()
 }).strict().refine((input) => input.confirmPassword === undefined || input.confirmPassword === input.newPassword, {
   message: "Passwords do not match",
@@ -42,7 +42,7 @@ const createSchema = z.object({
   fullName: z.string().trim().min(2).max(100),
   email: z.string().email().trim().toLowerCase(),
   phone: z.string().trim().max(20).optional(),
-  password: z.string().min(12).max(128),
+  password: z.string().min(8).max(128),
   role: z.enum(USER_ROLES)
 });
 const phoneSchema = z.string().trim().min(10).max(20).regex(/^\+?[0-9][0-9\s()-]*$/, "Invalid phone number");
@@ -50,7 +50,7 @@ const registerSchema = z.object({
   fullName: z.string().trim().min(2).max(100),
   email: z.string().trim().email().toLowerCase().max(254),
   phone: z.union([phoneSchema, z.literal("")]).optional().transform((value) => value || null),
-  password: z.string().min(1).max(128),
+  password: z.string().min(8).max(128),
   confirmPassword: z.string().min(1).max(128)
 }).strict().refine((input) => input.password === input.confirmPassword, {
   message: "Passwords do not match",

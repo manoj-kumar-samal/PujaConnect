@@ -286,3 +286,37 @@ test("register returns pending-verification details so the page can resume OTP e
     restoreDocument();
   }
 });
+
+test("forgot and reset password call the matching APIs and clear the session marker after reset", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreDocument = installCookieJar();
+  const { forgotPassword, resetPassword, setSessionMarker, hasSessionMarker } = await import("../src/services/authService.js");
+  document.cookie = "pujaconnect_csrf=reset-csrf; Path=/";
+  setSessionMarker();
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, message: "If the account exists, password reset instructions have been prepared." })
+    };
+  };
+
+  try {
+    await forgotPassword("member@example.test");
+    assert.equal(hasSessionMarker(), true);
+    await resetPassword("opaque-reset-token", "NewStrongPassword2!");
+    assert.equal(hasSessionMarker(), false);
+    assert.match(requests[0].url, /\/auth\/forgot-password$/);
+    assert.deepEqual(JSON.parse(requests[0].options.body), { email: "member@example.test" });
+    assert.match(requests[1].url, /\/auth\/reset-password$/);
+    assert.deepEqual(JSON.parse(requests[1].options.body), {
+      token: "opaque-reset-token",
+      password: "NewStrongPassword2!"
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreDocument();
+  }
+});

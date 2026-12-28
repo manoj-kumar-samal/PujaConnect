@@ -22,6 +22,7 @@ const {
   isEmailConfigured,
   requestEmailVerification,
   sendGmailVerificationEmail,
+  sendGmailPasswordReset,
   sendGmailRegistrationOtp,
   sendTransactionalEmail,
   verifyEmailToken
@@ -125,6 +126,27 @@ test("registration OTP email uses Gmail API and states the five-minute expiry", 
   const decodedBody = decodedMimeBody(message);
   assert.match(decodedBody, /123456/);
   assert.match(decodedBody, /expires in 5 minutes/);
+});
+
+test("password reset email uses Gmail API and includes the configured expiry", async () => {
+  let message;
+  await sendGmailPasswordReset({
+    to: "member@example.test",
+    resetUrl: "https://puja-connect.example/reset-password?token=secure-reset-token",
+    config: { ...gmailConfig, PASSWORD_RESET_EXPIRES_MINUTES: 45 },
+    oauthClientFactory: () => ({
+      setCredentials() {},
+      async getAccessToken() { return { token: "mock-access-token" }; }
+    }),
+    fetchImpl: async (_url, options) => {
+      message = Buffer.from(JSON.parse(options.body).raw, "base64url").toString("utf8");
+      return { ok: true, async json() { return { id: "mock-message-id" }; } };
+    }
+  });
+  assert.match(message, /To: member@example\.test/);
+  const decodedBody = decodedMimeBody(message);
+  assert.match(decodedBody, /secure-reset-token/);
+  assert.match(decodedBody, /expires in 45 minutes/);
 });
 
 test("Gmail API delivery surfaces only a sanitized HTTP failure code", async () => {

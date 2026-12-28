@@ -13,8 +13,8 @@ export function validateRegistration(form, tUi = (text) => text) {
   if (phone && (!/^\+?[0-9][0-9\s()-]*$/.test(phone) || phone.replace(/\D/g, "").length < 10 || phone.length > 20)) {
     errors.phone = tUi("Enter a valid phone number.");
   }
-  if (!isStrongPassword(password)) {
-    errors.password = tUi("Use 12+ characters with uppercase, lowercase, number and symbol.");
+  if (!isValidPassword(password)) {
+    errors.password = tUi("Use at least 8 characters.");
   }
   if (!confirmPassword || confirmPassword !== password) {
     errors.confirmPassword = tUi("Passwords do not match.");
@@ -23,10 +23,6 @@ export function validateRegistration(form, tUi = (text) => text) {
   return errors;
 }
 
-export function isStrongPassword(password) {
-  return String(password).length >= 12
-    && /[a-z]/.test(password)
-    && /[A-Z]/.test(password)
-    && /\d/.test(password)
-    && /[^A-Za-z0-9]/.test(password);
+export function isValidPassword(password) {
+  return typeof password === "string" && password.length >= 8 && password.length <= 128;
 }

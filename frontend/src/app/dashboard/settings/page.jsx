@@ -8,6 +8,7 @@ import { apiMediaUrl } from "@/services/apiClient";
 import { changePassword, updateMyEmail, resendEmailVerification } from "@/services/authService";
 import { Input } from "@/components/common/Input";
 import { Button } from "@/components/common/Button";
+import { isValidPassword } from "@/utils/authValidation";
 
 function SettingsContent() {
   const { user, saveProfile, saveProfilePhoto, clearProfilePhoto } = useAuth();
@@ -100,6 +101,10 @@ function SettingsContent() {
       setError("New password and confirmation do not match.");
       return;
     }
+    if (!isValidPassword(password.newPassword)) {
+      setError("Use at least 8 characters.");
+      return;
+    }
     setSaving(true);
     try {
       await changePassword(password.currentPassword, password.newPassword, password.confirmPassword);
@@ -165,9 +170,9 @@ function SettingsContent() {
         <h2 className="font-bold">Change password</h2>
         <form onSubmit={savePassword} className="mt-4 grid gap-4">
           <Input label="Current password" type="password" value={password.currentPassword} onChange={(event) => setPassword((current) => ({ ...current, currentPassword: event.target.value }))} required />
-          <Input label="New password" type="password" value={password.newPassword} onChange={(event) => setPassword((current) => ({ ...current, newPassword: event.target.value }))} required />
+          <Input label="New password" type="password" value={password.newPassword} onChange={(event) => setPassword((current) => ({ ...current, newPassword: event.target.value }))} minLength={8} maxLength={128} required />
           <Input label="Confirm new password" type="password" value={password.confirmPassword} onChange={(event) => setPassword((current) => ({ ...current, confirmPassword: event.target.value }))} required />
-          <p className="text-xs text-[var(--color-muted)]">Use 12 or more characters with uppercase, lowercase, number and symbol.</p>
+          <p className="text-xs text-[var(--color-muted)]">Use at least 8 characters.</p>
           <div><Button type="submit" disabled={saving}>Change password</Button></div>
         </form>
       </section>

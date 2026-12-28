@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validateRegistration, isStrongPassword } from "../src/utils/authValidation.js";
+import { validateRegistration, isValidPassword } from "../src/utils/authValidation.js";
 import { getRegistrationOtpState } from "../src/utils/registrationOtp.js";
 import { canChangeRole, getRoleOptions } from "../src/utils/accountRoles.js";
 
@@ -86,9 +86,13 @@ test("registration validation rejects invalid email, weak password and mismatche
   assert.ok(errors.confirmPassword);
 });
 
-test("password policy matches the backend requirements", () => {
-  assert.equal(isStrongPassword("StrongPassword1!"), true);
-  assert.equal(isStrongPassword("weakpassword"), false);
+test("password policy accepts simple passwords from 8 through 128 characters", () => {
+  assert.equal(isValidPassword("manoj123"), true);
+  assert.equal(isValidPassword("welcome1"), true);
+  assert.equal(isValidPassword("password"), true);
+  assert.equal(isValidPassword(""), false);
+  assert.equal(isValidPassword("1234567"), false);
+  assert.equal(isValidPassword("a".repeat(129)), false);
 });
 
 test("admin role changes allow assignments among Member, Treasurer and Secretary", () => {

@@ -1,5 +1,6 @@
 import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import mongoose from "mongoose";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 
@@ -16,7 +17,8 @@ const { User } = await import("../src/models/User.js");
 const { Member } = await import("../src/models/Member.js");
 const { Counter } = await import("../src/models/Counter.js");
 const { AuditLog } = await import("../src/models/AuditLog.js");
-const { hashPassword } = await import("../src/utils/password.js");
+const { hashPassword, validatePasswordStrength, verifyPassword } = await import("../src/utils/password.js");
+const { authenticate, createToken } = await import("../src/middleware/auth.middleware.js");
 const {
   login,
   registerPublicAccount,
@@ -38,6 +40,7 @@ const gmailApiConfig = {
   GOOGLE_OAUTH_REFRESH_TOKEN: "test-refresh-token",
   EMAIL_FROM_ADDRESS: "sender@gmail.com",
   PUBLIC_WEBSITE_URL: "https://pujaconnect.example",
+  PASSWORD_RESET_EXPIRES_MINUTES: 30,
   NODE_ENV: "test"
 };
 let deliveredOtp;
@@ -431,11 +434,154 @@ test("password reset remains available after email verification enforcement", as
     accountStatus: "ACTIVE",
     emailVerified: true
   });
-  const resetToken = await requestPasswordReset(user.email);
+  const sentEmails = [];
+  const resetToken = await requestPasswordReset(user.email, {
+    config: gmailApiConfig,
+    sendEmail: async (email) => sentEmails.push(email)
+  });
   assert.ok(resetToken);
-  await resetPassword(resetToken, "NewStrongPassword2!");
+  assert.equal(sentEmails.length, 1);
+  assert.equal(sentEmails[0].to, user.email);
+  const sentUrl = new URL(sentEmails[0].resetUrl);
+  assert.equal(sentUrl.origin, "https://pujaconnect.example");
+  assert.equal(sentUrl.pathname, "/reset-password");
+  assert.equal(sentUrl.searchParams.get("token"), resetToken);
+
+  const pendingReset = await User.findById(user._id).select("+passwordResetTokenHash +passwordResetExpiresAt");
+  assert.equal(pendingReset.passwordResetTokenHash, crypto.createHash("sha256").update(resetToken).digest("hex"));
+  assert.notEqual(pendingReset.passwordResetTokenHash, resetToken);
+  assert.ok(pendingReset.passwordResetExpiresAt > new Date(Date.now() + 29 * 60 * 1000));
+  assert.equal(await requestPasswordReset("unknown-password-reset@test.local", {
+    config: gmailApiConfig,
+    sendEmail: async (email) => sentEmails.push(email)
+  }), null);
+  assert.equal(sentEmails.length, 1);
+
+  const oldSession = createToken(user);
+  const replacementToken = await requestPasswordReset(user.email, {
+    config: gmailApiConfig,
+    sendEmail: async (email) => sentEmails.push(email)
+  });
+  assert.notEqual(replacementToken, resetToken);
+  await assert.rejects(resetPassword(resetToken, "welcome1"), /invalid or expired/);
+
+  const updatedUser = await resetPassword(replacementToken, "welcome1");
+  assert.equal(updatedUser.tokenVersion, 1);
+  const clearedReset = await User.findById(user._id).select("+passwordResetTokenHash +passwordResetExpiresAt");
+  assert.equal(clearedReset.passwordResetTokenHash, null);
+  assert.equal(clearedReset.passwordResetExpiresAt, null);
+  const authResponse = {
+    statusCode: null,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; }
+  };
+  await authenticate(
+    { headers: {}, cookies: { pujaconnect_auth: oldSession } },
+    authResponse,
+    () => assert.fail("A pre-reset session must not authenticate")
+  );
+  assert.equal(authResponse.statusCode, 401);
+  await assert.rejects(resetPassword(replacementToken, "welcome1"), /invalid or expired/);
   assert.equal(await login({ email: user.email, password: "StrongPassword1!" }), null);
-  assert.equal((await login({ email: user.email, password: "NewStrongPassword2!" }))._id.toString(), user._id.toString());
+  assert.equal((await login({ email: user.email, password: "welcome1" }))._id.toString(), user._id.toString());
+});
+
+test("password policy accepts simple 8-character registration passwords", async () => {
+  assert.equal(validatePasswordStrength("manoj123"), true);
+  assert.equal(validatePasswordStrength("welcome1"), true);
+  assert.equal(validatePasswordStrength(""), false);
+  assert.equal(validatePasswordStrength("1234567"), false);
+  assert.equal(validatePasswordStrength("a".repeat(129)), false);
+
+  await registerPublicAccount({
+    fullName: "Simple Password Member",
+    email: "simple-password@test.local",
+    phone: "",
+    password: "manoj123"
+  }, { sendRegistrationOtp: async () => ({ codeSent: true }) });
+  const user = await User.findOne({ email: "simple-password@test.local" }).select("+passwordHash");
+  assert.equal(await verifyPassword("manoj123", user.passwordHash), true);
+});
+
+test("expired password reset tokens cannot update the password", async () => {
+  const user = await User.create({
+    fullName: "Expired Reset Member",
+    email: "expired-password-reset@test.local",
+    passwordHash: await hashPassword("StrongPassword1!"),
+    role: "MEMBER",
+    accountStatus: "ACTIVE",
+    emailVerified: true
+  });
+  const token = await requestPasswordReset(user.email);
+  await User.updateOne({ _id: user._id }, { $set: { passwordResetExpiresAt: new Date(0) } });
+  await assert.rejects(resetPassword(token, "NewStrongPassword2!"), /invalid or expired/);
+  assert.equal(await login({ email: user.email, password: "StrongPassword1!" }) !== null, true);
+});
+
+test("password reset delivery failures log only safe error metadata", async () => {
+  const user = await User.create({
+    fullName: "Reset Delivery Failure",
+    email: "reset-delivery-failure@test.local",
+    passwordHash: await hashPassword("StrongPassword1!"),
+    role: "MEMBER",
+    accountStatus: "ACTIVE",
+    emailVerified: true
+  });
+  let resetUrl;
+  const originalConsoleError = console.error;
+  const loggedErrors = [];
+  console.error = (entry) => loggedErrors.push(String(entry));
+
+  try {
+    await assert.rejects(
+      requestPasswordReset(user.email, {
+        config: gmailApiConfig,
+        sendEmail: async (message) => {
+          resetUrl = message.resetUrl;
+          throw Object.assign(new Error(`Sensitive message ${message.to} ${message.resetUrl}`), {
+            code: new URL(message.resetUrl).searchParams.get("token")
+          });
+        }
+      }),
+      (error) => error.code === "PASSWORD_RESET_DELIVERY_FAILED"
+    );
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  const diagnostic = JSON.parse(loggedErrors[0]);
+  assert.equal(diagnostic.stage, "password_reset.email_delivery");
+  assert.equal(diagnostic.errorClass, "Error");
+  assert.equal(diagnostic.errorCode, "GOOGLE_API_ERROR");
+  assert.equal(JSON.stringify(diagnostic).includes(user.email), false);
+  assert.equal(JSON.stringify(diagnostic).includes(new URL(resetUrl).searchParams.get("token")), false);
+  assert.equal(JSON.stringify(diagnostic).includes("Sensitive message"), false);
+});
+
+test("a password reset token can only be consumed once under concurrent submissions", async () => {
+  const user = await User.create({
+    fullName: "Concurrent Reset Member",
+    email: "concurrent-password-reset@test.local",
+    passwordHash: await hashPassword("StrongPassword1!"),
+    role: "MEMBER",
+    accountStatus: "ACTIVE",
+    emailVerified: true
+  });
+  const token = await requestPasswordReset(user.email);
+  const results = await Promise.allSettled([
+    resetPassword(token, "NewStrongPassword2!"),
+    resetPassword(token, "AnotherStrongPassword3!")
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  const updatedUser = await User.findById(user._id);
+  assert.equal(updatedUser.tokenVersion, 1);
+  assert.equal(
+    await login({ email: user.email, password: "NewStrongPassword2!" }) !== null ||
+    await login({ email: user.email, password: "AnotherStrongPassword3!" }) !== null,
+    true
+  );
 });
 
 test("email verification requires verification and blocks duplicate verified emails", async () => {

@@ -191,6 +191,24 @@ export async function sendGmailRegistrationOtp({
   });
 }
 
+export async function sendGmailPasswordReset({
+  to,
+  resetUrl,
+  config = env,
+  oauthClientFactory,
+  fetchImpl
+}) {
+  return sendTransactionalEmail({
+    to,
+    subject: "Reset your PujaConnect password",
+    text: `Reset your PujaConnect password using this secure link: ${resetUrl}\n\nThis link expires in ${config.PASSWORD_RESET_EXPIRES_MINUTES || env.PASSWORD_RESET_EXPIRES_MINUTES} minutes. If you did not request a password reset, you can ignore this email.`,
+    html: `<p>Reset your PujaConnect password using <a href="${resetUrl}">this secure link</a>.</p><p>This link expires in ${config.PASSWORD_RESET_EXPIRES_MINUTES || env.PASSWORD_RESET_EXPIRES_MINUTES} minutes. If you did not request a password reset, you can ignore this email.</p>`,
+    config,
+    oauthClientFactory,
+    fetchImpl
+  });
+}
+
 export async function requestRegistrationEmailOtp(userId, email, {
   sendEmail = sendGmailRegistrationOtp,
   config = env

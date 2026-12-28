@@ -11,6 +11,7 @@ import {
   getRegistrationEmailOtpStatus,
   requestEmailVerification,
   requestRegistrationEmailOtp,
+  sendGmailPasswordReset,
   validateRegistrationEmailOtp
 } from "./email.service.js";
 import { normalizeIndianMobile } from "../utils/phone.js";
@@ -18,6 +19,30 @@ import { withVerificationStage } from "../utils/verificationDiagnostics.js";
 
 function normalizeEmail(email) {
   return String(email || "").trim().toLowerCase();
+}
+
+function safePasswordResetDeliveryCode(error) {
+  const code = typeof error?.code === "string" ? error.code.toUpperCase() : "";
+  const knownCodes = new Set([
+    "EMAIL_PROVIDER_DISABLED",
+    "GOOGLE_ACCESS_TOKEN_MISSING",
+    "GOOGLE_API_ERROR",
+    "GMAIL_API_INVALID_RESPONSE",
+    "INVALID_CLIENT",
+    "INVALID_GRANT",
+    "UNAUTHORIZED_CLIENT",
+    "ECONNABORTED",
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "ENOTFOUND",
+    "EPIPE",
+    "ETIMEDOUT",
+    "EAI_AGAIN"
+  ]);
+  if (knownCodes.has(code)) return code;
+  return /^GMAIL_API_HTTP_[1-5]\d{2}$/.test(code) ? code : "GOOGLE_API_ERROR";
 }
 
 async function withMemberWriteStage(correlationId, stage, operation) {
@@ -103,7 +128,7 @@ export async function createAuthorizedAccount({ fullName, email, phone, password
   }
 
   if (!validatePasswordStrength(password)) {
-    const error = new Error("Password must be at least 12 characters and include uppercase, lowercase, number and symbol");
+    const error = new Error("Password must be at least 8 characters");
     error.statusCode = 400;
     throw error;
   }
@@ -146,7 +171,7 @@ export async function registerPublicAccount({ fullName, email, phone, password }
   }
 
   if (!validatePasswordStrength(password)) {
-    const error = new Error("Password must be at least 12 characters and include uppercase, lowercase, number and symbol");
+    const error = new Error("Password must be at least 8 characters");
     error.statusCode = 400;
     throw error;
   }
@@ -308,29 +333,67 @@ export async function verifyRegistrationOtp(
   }
 }
 
-export async function requestPasswordReset(email) {
+export async function requestPasswordReset(email, {
+  sendEmail = sendGmailPasswordReset,
+  config = env
+} = {}) {
   const user = await User.findOne({ email: normalizeEmail(email) }).select("+passwordResetTokenHash +passwordResetExpiresAt");
   if (!user) return null;
 
   const rawToken = crypto.randomBytes(32).toString("hex");
   user.passwordResetTokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
-  user.passwordResetExpiresAt = new Date(Date.now() + env.PASSWORD_RESET_EXPIRES_MINUTES * 60 * 1000);
+  const expiresMinutes = config.PASSWORD_RESET_EXPIRES_MINUTES || env.PASSWORD_RESET_EXPIRES_MINUTES;
+  user.passwordResetExpiresAt = new Date(Date.now() + expiresMinutes * 60 * 1000);
   await user.save();
+
+  if (config.EMAIL_PROVIDER === "gmail-api") {
+    const resetUrl = new URL("/reset-password", config.PUBLIC_WEBSITE_URL);
+    resetUrl.searchParams.set("token", rawToken);
+    try {
+      await sendEmail({ to: user.email, resetUrl: resetUrl.toString(), config });
+    } catch (error) {
+      const errorCode = safePasswordResetDeliveryCode(error);
+      const errorClass = typeof error?.constructor?.name === "string" &&
+        /^[A-Za-z0-9_]+$/.test(error.constructor.name)
+        ? error.constructor.name
+        : "Error";
+      console.error(JSON.stringify({
+        stage: "password_reset.email_delivery",
+        outcome: "error",
+        errorClass,
+        errorCode
+      }));
+      const deliveryError = new Error("Password reset email could not be sent. Please try again.");
+      deliveryError.statusCode = 503;
+      deliveryError.code = "PASSWORD_RESET_DELIVERY_FAILED";
+      throw deliveryError;
+    }
+  }
+
   return env.NODE_ENV === "production" ? null : rawToken;
 }
 
 export async function resetPassword(token, password) {
   if (!validatePasswordStrength(password)) {
-    const error = new Error("Password must be at least 12 characters and include uppercase, lowercase, number and symbol");
+    const error = new Error("Password must be at least 8 characters");
     error.statusCode = 400;
     throw error;
   }
 
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-  const user = await User.findOne({
+  const passwordHash = await hashPassword(password);
+  const user = await User.findOneAndUpdate({
     passwordResetTokenHash: tokenHash,
     passwordResetExpiresAt: { $gt: new Date() }
-  }).select("+passwordResetTokenHash +passwordResetExpiresAt");
+  }, {
+    $set: {
+      passwordHash,
+      passwordResetTokenHash: null,
+      passwordResetExpiresAt: null,
+      passwordChangedAt: new Date()
+    },
+    $inc: { tokenVersion: 1 }
+  }, { returnDocument: "after" });
 
   if (!user) {
     const error = new Error("Reset token is invalid or expired");
@@ -338,12 +401,6 @@ export async function resetPassword(token, password) {
     throw error;
   }
 
-  user.passwordHash = await hashPassword(password);
-  user.passwordResetTokenHash = null;
-  user.passwordResetExpiresAt = null;
-  user.passwordChangedAt = new Date();
-  user.tokenVersion += 1;
-  await user.save();
   return user;
 }
 
@@ -355,7 +412,7 @@ export async function changePassword(user, currentPassword, newPassword) {
     throw error;
   }
   if (!validatePasswordStrength(newPassword)) {
-    const error = new Error("Password must be at least 12 characters and include uppercase, lowercase, number and symbol");
+    const error = new Error("Password must be at least 8 characters");
     error.statusCode = 400;
     throw error;
   }
