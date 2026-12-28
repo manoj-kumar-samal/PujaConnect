@@ -240,3 +240,49 @@ test("registration and OTP resend/verification use email and keep the code out o
     restoreDocument();
   }
 });
+
+test("register returns pending-verification details so the page can resume OTP entry", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreDocument = installCookieJar();
+  const { register } = await import("../src/services/authService.js");
+  document.cookie = "pujaconnect_csrf=registration-csrf; Path=/";
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    return {
+      ok: true,
+      status: 202,
+      json: async () => ({
+        success: true,
+        code: "EMAIL_VERIFICATION_PENDING",
+        message: "Email verification is pending.",
+        data: {
+          email: "member@example.test",
+          verificationPending: true,
+          codeSent: false,
+          otpExpired: false,
+          resendAfterSeconds: 0
+        }
+      })
+    };
+  };
+
+  try {
+    const result = await register({
+      fullName: "Changed Name",
+      email: " MEMBER@example.test ",
+      phone: "",
+      password: "DifferentPassword2!",
+      confirmPassword: "DifferentPassword2!"
+    });
+
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /\/auth\/register$/);
+    assert.equal(result.verificationPending, true);
+    assert.equal(result.codeSent, false);
+    assert.equal(result.email, "member@example.test");
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreDocument();
+  }
+});

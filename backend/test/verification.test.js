@@ -115,6 +115,104 @@ test("registration accepts both email and a valid optional mobile number", async
   assert.equal(user.phoneVerified, false);
 });
 
+test("re-registering an unverified email reuses its live OTP without changing account data", async () => {
+  let deliveryCount = 0;
+  const sendOtp = async (userId, email) => {
+    deliveryCount += 1;
+    return sendRegistrationOtp(userId, email);
+  };
+  await registerPublicAccount({
+    fullName: "Original Registration",
+    email: "resume-registration@test.local",
+    phone: "9876543210",
+    password: "StrongPassword1!"
+  }, { sendRegistrationOtp: sendOtp });
+
+  const originalUser = await User.findOne({ email: "resume-registration@test.local" }).select("+passwordHash");
+  const originalChallenge = await EmailVerification.findOne({ userId: originalUser._id }).select("+tokenHash");
+  const originalHash = originalChallenge.tokenHash;
+  const originalSendCount = originalChallenge.sendCount;
+  originalChallenge.resendAfter = new Date(0);
+  await originalChallenge.save();
+
+  const resumed = await registerPublicAccount({
+    fullName: "Changed Name",
+    email: " RESUME-REGISTRATION@test.local ",
+    phone: "9876543211",
+    password: "DifferentPassword2!"
+  }, { sendRegistrationOtp: sendOtp });
+
+  const unchangedUser = await User.findById(originalUser._id).select("+passwordHash");
+  const unchangedChallenge = await EmailVerification.findById(originalChallenge._id).select("+tokenHash");
+  assert.equal(deliveryCount, 1);
+  assert.equal(resumed.verificationPending, true);
+  assert.equal(resumed.codeSent, false);
+  assert.equal(resumed.otpExpired, false);
+  assert.equal(resumed.resendAfterSeconds, 0);
+  assert.equal(unchangedUser.fullName, "Original Registration");
+  assert.equal(unchangedUser.phone, "+919876543210");
+  assert.equal(unchangedUser.passwordHash, originalUser.passwordHash);
+  assert.equal(unchangedChallenge.tokenHash, originalHash);
+  assert.equal(unchangedChallenge.sendCount, originalSendCount);
+  assert.equal(await User.countDocuments({ email: "resume-registration@test.local" }), 1);
+  assert.equal(await Member.countDocuments({ linkedUserId: originalUser._id }), 0);
+});
+
+test("expired pending registration waits for cooldown, then issues and accepts a new OTP", async () => {
+  let deliveryCount = 0;
+  const sendOtp = async (userId, email) => {
+    deliveryCount += 1;
+    return sendRegistrationOtp(userId, email);
+  };
+  await registerPublicAccount({
+    fullName: "Expired Registration",
+    email: "expired-resume@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  }, { sendRegistrationOtp: sendOtp });
+  const oldOtp = deliveredOtp;
+  let challenge = await EmailVerification.findOne({ email: "expired-resume@test.local" });
+  challenge.expiresAt = new Date(0);
+  challenge.resendAfter = new Date(Date.now() + 30_000);
+  await challenge.save();
+
+  const waiting = await registerPublicAccount({
+    fullName: "Ignored Replacement Name",
+    email: "expired-resume@test.local",
+    phone: "",
+    password: "DifferentPassword2!"
+  }, { sendRegistrationOtp: sendOtp });
+  assert.equal(waiting.verificationPending, true);
+  assert.equal(waiting.otpExpired, true);
+  assert.equal(waiting.codeSent, false);
+  assert.ok(waiting.resendAfterSeconds > 0);
+  assert.equal(deliveryCount, 1);
+
+  challenge = await EmailVerification.findOne({ email: "expired-resume@test.local" });
+  challenge.resendAfter = new Date(0);
+  await challenge.save();
+  const resent = await registerPublicAccount({
+    fullName: "Still Ignored",
+    email: "expired-resume@test.local",
+    phone: "",
+    password: "DifferentPassword2!"
+  }, { sendRegistrationOtp: sendOtp });
+  const newOtp = deliveredOtp;
+
+  assert.equal(deliveryCount, 2);
+  assert.equal(resent.verificationPending, true);
+  assert.equal(resent.codeSent, true);
+  assert.notEqual(newOtp, oldOtp);
+  await assert.rejects(
+    verifyRegistrationOtp({ email: "expired-resume@test.local", otp: oldOtp }),
+    /incorrect/
+  );
+  const verified = await verifyRegistrationOtp({ email: "expired-resume@test.local", otp: newOtp });
+  assert.equal(verified.user.fullName, "Expired Registration");
+  assert.equal(verified.user.accountStatus, "ACTIVE");
+  assert.equal(await Member.countDocuments({ linkedUserId: verified.user._id }), 1);
+});
+
 test("email verification links attach registration to an existing committee record without deleting it", async () => {
   const creator = await User.create({
     fullName: "Historical Record Creator",
@@ -197,6 +295,7 @@ test("registration requires a valid email and rejects duplicate normalized addre
     phone: "",
     password: "StrongPassword1!"
   }, { sendRegistrationOtp });
+  await verifyRegistrationOtp({ email: "duplicate@test.local", otp: deliveredOtp });
   await assert.rejects(
     registerPublicAccount({
       fullName: "Second Member",

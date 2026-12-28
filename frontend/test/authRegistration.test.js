@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { validateRegistration, isStrongPassword } from "../src/utils/authValidation.js";
+import { getRegistrationOtpState } from "../src/utils/registrationOtp.js";
 import { canChangeRole, getRoleOptions } from "../src/utils/accountRoles.js";
 
 test("registration validation accepts email-only registration", () => {
@@ -11,6 +12,34 @@ test("registration validation accepts email-only registration", () => {
     password: "StrongPassword1!",
     confirmPassword: "StrongPassword1!"
   }), {});
+});
+
+test("pending registration routes to the existing OTP step without implying another email was sent", () => {
+  assert.deepEqual(getRegistrationOtpState({
+    email: "member@test.local",
+    verificationPending: true,
+    codeSent: false,
+    otpExpired: false,
+    attemptsExhausted: false,
+    resendAfterSeconds: 37
+  }), {
+    verificationPending: true,
+    otpExpired: false,
+    attemptsExhausted: false,
+    resendAfterSeconds: 37,
+    message: "Email verification is already pending. Enter the code previously sent; no new email was sent."
+  });
+});
+
+test("expired pending OTP exposes the remaining resend cooldown", () => {
+  const state = getRegistrationOtpState({
+    verificationPending: true,
+    otpExpired: true,
+    resendAfterSeconds: 12.2
+  });
+  assert.equal(state.otpExpired, true);
+  assert.equal(state.resendAfterSeconds, 13);
+  assert.match(state.message, /cooldown ends/);
 });
 
 test("registration validation accepts an optional valid mobile number", () => {

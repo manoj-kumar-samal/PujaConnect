@@ -8,6 +8,7 @@ import { hashPassword, verifyPassword, validatePasswordStrength } from "../utils
 import { generateMembershipNumber } from "./member.service.js";
 import {
   consumeRegistrationEmailOtp,
+  getRegistrationEmailOtpStatus,
   requestEmailVerification,
   requestRegistrationEmailOtp,
   validateRegistrationEmailOtp
@@ -36,6 +37,36 @@ function normalizePhone(phone) {
   let digits = String(phone).replace(/\D/g, "");
   if (digits.length === 10) digits = `91${digits}`;
   return digits ? `+${digits}` : null;
+}
+
+async function resumePendingRegistration(user, email, sendRegistrationOtp) {
+  let otpStatus = await getRegistrationEmailOtpStatus(user._id, email);
+  if (!otpStatus.canVerify && otpStatus.resendAfterSeconds === 0) {
+    try {
+      const challenge = await sendRegistrationOtp(user._id, email);
+      return {
+        ...challenge,
+        email,
+        verificationPending: true,
+        otpExpired: false,
+        attemptsExhausted: false,
+        codeSent: true
+      };
+    } catch (error) {
+      if (error?.statusCode !== 429) throw error;
+      otpStatus = await getRegistrationEmailOtpStatus(user._id, email);
+    }
+  }
+
+  return {
+    email,
+    verificationPending: true,
+    otpExpired: otpStatus.otpExpired,
+    attemptsExhausted: otpStatus.attemptsExhausted,
+    codeSent: false,
+    expiresInSeconds: otpStatus.expiresInSeconds,
+    resendAfterSeconds: Math.max(otpStatus.resendAfterSeconds, otpStatus.sendLimitRemainingSeconds)
+  };
 }
 
 export async function login({ identifier, email, password }) {
@@ -104,6 +135,16 @@ export async function registerPublicAccount({ fullName, email, phone, password }
     error.statusCode = 400;
     throw error;
   }
+
+  const pendingUser = await User.findOne({
+    email: normalizedEmail,
+    emailVerified: false,
+    accountStatus: "PENDING_VERIFICATION"
+  }).select("_id");
+  if (pendingUser) {
+    return resumePendingRegistration(pendingUser, normalizedEmail, sendRegistrationOtp);
+  }
+
   if (!validatePasswordStrength(password)) {
     const error = new Error("Password must be at least 12 characters and include uppercase, lowercase, number and symbol");
     error.statusCode = 400;
@@ -141,6 +182,16 @@ export async function registerPublicAccount({ fullName, email, phone, password }
     });
   } catch (error) {
     if (error.code === 11000) {
+      if (error.keyPattern?.email) {
+        const concurrentlyCreatedPendingUser = await User.findOne({
+          email: normalizedEmail,
+          emailVerified: false,
+          accountStatus: "PENDING_VERIFICATION"
+        }).select("_id");
+        if (concurrentlyCreatedPendingUser) {
+          return resumePendingRegistration(concurrentlyCreatedPendingUser, normalizedEmail, sendRegistrationOtp);
+        }
+      }
       const conflict = new Error(error.keyPattern?.phone
         ? "An account with this mobile number already exists"
         : "An account with this email already exists");

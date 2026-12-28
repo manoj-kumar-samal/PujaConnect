@@ -290,6 +290,45 @@ export async function requestRegistrationEmailOtp(userId, email, {
   };
 }
 
+export async function getRegistrationEmailOtpStatus(userId, email) {
+  const now = new Date();
+  const verification = await EmailVerification.findOne({
+    userId,
+    email: normalizeEmail(email),
+    purpose: "REGISTRATION",
+    method: "OTP"
+  }).select("expiresAt resendAfter attemptsRemaining windowStartedAt sendCount");
+  if (!verification) {
+    return {
+      hasChallenge: false,
+      canVerify: false,
+      otpExpired: false,
+      attemptsExhausted: false,
+      expiresInSeconds: 0,
+      resendAfterSeconds: 0,
+      sendLimitRemainingSeconds: 0
+    };
+  }
+
+  const expiresInSeconds = Math.max(0, Math.ceil((verification.expiresAt.getTime() - now.getTime()) / 1000));
+  const resendAfterSeconds = Math.max(0, Math.ceil((verification.resendAfter.getTime() - now.getTime()) / 1000));
+  const sendLimitResetAt = new Date(verification.windowStartedAt.getTime() + 15 * 60 * 1000);
+  const sendLimitRemainingSeconds = verification.sendCount >= 5 && sendLimitResetAt > now
+    ? Math.ceil((sendLimitResetAt.getTime() - now.getTime()) / 1000)
+    : 0;
+  const otpExpired = expiresInSeconds === 0;
+  const attemptsExhausted = verification.attemptsRemaining <= 0;
+  return {
+    hasChallenge: true,
+    canVerify: !otpExpired && !attemptsExhausted,
+    otpExpired,
+    attemptsExhausted,
+    expiresInSeconds,
+    resendAfterSeconds,
+    sendLimitRemainingSeconds
+  };
+}
+
 export async function validateRegistrationEmailOtp(email, otp, { correlationId } = {}) {
   const normalizedEmail = normalizeEmail(email);
   const normalizedOtp = String(otp || "");

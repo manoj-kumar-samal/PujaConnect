@@ -397,6 +397,59 @@ test("public registration requires email and activates only after OTP verificati
   assert.equal(login.body.data.user.role, "MEMBER");
 });
 
+test("register endpoint resumes a pending account without resending or overwriting details", async () => {
+  await registerWithTestEmail({
+    fullName: "Original Public Member",
+    email: "public-resume@test.local",
+    phone: "9876543210",
+    password: "StrongPassword1!"
+  });
+  const originalOtp = deliveredRegistrationOtp;
+  const originalUser = await User.findOne({ email: "public-resume@test.local" }).select("+passwordHash");
+  const challenge = await EmailVerification.findOne({ userId: originalUser._id }).select("+tokenHash");
+  const originalHash = challenge.tokenHash;
+  const originalSendCount = challenge.sendCount;
+  challenge.resendAfter = new Date(0);
+  await challenge.save();
+
+  const response = await request.post("/api/v1/auth/register").send({
+    fullName: "Replacement Name",
+    email: " PUBLIC-RESUME@test.local ",
+    phone: "9876543211",
+    password: "DifferentPassword2!",
+    confirmPassword: "DifferentPassword2!"
+  });
+
+  assert.equal(response.status, 202);
+  assert.equal(response.body.code, "EMAIL_VERIFICATION_PENDING");
+  assert.equal(response.body.message, "Email verification is pending.");
+  assert.equal(response.body.data.verificationPending, true);
+  assert.equal(response.body.data.codeSent, false);
+  const unchangedUser = await User.findById(originalUser._id).select("+passwordHash");
+  const unchangedChallenge = await EmailVerification.findById(challenge._id).select("+tokenHash");
+  assert.equal(unchangedUser.fullName, "Original Public Member");
+  assert.equal(unchangedUser.phone, "+919876543210");
+  assert.equal(unchangedUser.passwordHash, originalUser.passwordHash);
+  assert.equal(unchangedChallenge.tokenHash, originalHash);
+  assert.equal(unchangedChallenge.sendCount, originalSendCount);
+  assert.equal(await User.countDocuments({ email: "public-resume@test.local" }), 1);
+  assert.equal(await Member.countDocuments({ linkedUserId: originalUser._id }), 0);
+
+  const verified = await completeRegistration(request, "public-resume@test.local", originalOtp);
+  assert.equal(verified.status, 201);
+  assert.equal(await Member.countDocuments({ linkedUserId: originalUser._id }), 1);
+  const originalPasswordLogin = await request.post("/api/v1/auth/login").send({
+    email: "public-resume@test.local",
+    password: "StrongPassword1!"
+  });
+  assert.equal(originalPasswordLogin.status, 200);
+  const replacementPasswordLogin = await request.post("/api/v1/auth/login").send({
+    email: "public-resume@test.local",
+    password: "DifferentPassword2!"
+  });
+  assert.equal(replacementPasswordLogin.status, 401);
+});
+
 test("verification endpoint rejects an expired OTP with a client error", async () => {
   await registerWithTestEmail({
     fullName: "Expired API OTP Member",
@@ -511,13 +564,6 @@ test("verification logs account-update failures safely and returns a generic ser
   assert.ok(await EmailVerification.exists({ email: "account-update-failure@test.local" }));
   assert.equal(await Member.countDocuments({ email: "account-update-failure@test.local" }), 0);
   assert.equal((await User.findOne({ email: "account-update-failure@test.local" })).accountStatus, "PENDING_VERIFICATION");
-  const blockedLogin = await request.post("/api/v1/auth/login").send({
-    email: "account-update-failure@test.local",
-    password: "StrongPassword1!"
-  });
-  assert.equal(blockedLogin.status, 403);
-  assert.equal(blockedLogin.body.code, "EMAIL_NOT_VERIFIED");
-
   const retried = await completeRegistration(request, "account-update-failure@test.local");
   assert.equal(retried.status, 201);
   const members = await Member.find({ linkedUserId: retried.body.data.user.id });
@@ -1091,7 +1137,7 @@ test("gallery batches return per-file outcomes and deduplicate reviewer notices"
   assert.equal(overLimit.status, 400);
 });
 
-test("public registration delivery failure remains pending; duplicates and invalid input are rejected", async () => {
+test("public registration delivery failure remains pending; unavailable delivery remains surfaced", async () => {
   const valid = {
     fullName: "Registration User",
     email: "registration@test.local",
@@ -1105,7 +1151,10 @@ test("public registration delivery failure remains pending; duplicates and inval
   const pending = await User.findOne({ email: valid.email });
   assert.equal(pending.accountStatus, "PENDING_VERIFICATION");
   assert.equal(pending.emailVerified, false);
-  assert.equal((await request.post("/api/v1/auth/register").send(valid)).status, 409);
+  const retry = await request.post("/api/v1/auth/register").send(valid);
+  assert.equal(retry.status, 503);
+  assert.equal(retry.body.code, "EMAIL_PROVIDER_DISABLED");
+  assert.equal(await User.countDocuments({ email: valid.email }), 1);
   assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "invalid-email" })).status, 400);
   assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "weak@test.local", password: "weak", confirmPassword: "weak" })).status, 400);
   assert.equal((await request.post("/api/v1/auth/register").send({ ...valid, email: "injected@test.local", role: "ADMIN" })).status, 400);

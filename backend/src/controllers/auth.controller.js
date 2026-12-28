@@ -106,7 +106,13 @@ export async function registerController(req, res, next) {
   try {
     const input = validate(registerSchema, req.body);
     const challenge = await registerPublicAccount(input);
-    res.status(202).json({ success: true, message: "Verification code sent", data: challenge });
+    const verificationPending = challenge.verificationPending === true;
+    res.status(202).json({
+      success: true,
+      ...(verificationPending ? { code: "EMAIL_VERIFICATION_PENDING" } : {}),
+      message: verificationPending ? "Email verification is pending." : "Verification code sent",
+      data: challenge
+    });
   } catch (error) {
     next(error);
   }

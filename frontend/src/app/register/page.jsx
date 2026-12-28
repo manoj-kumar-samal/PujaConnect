@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AuthLayout } from "@/components/layout/AuthLayout";
 import { Input } from "@/components/common/Input";
@@ -8,6 +8,7 @@ import { Button } from "@/components/common/Button";
 import { register, resendRegistrationOtp, verifyRegistrationOtp } from "@/services/authService";
 import { useLanguage } from "@/i18n/LanguageContext";
 import { validateRegistration } from "@/utils/authValidation";
+import { getRegistrationOtpState } from "@/utils/registrationOtp";
 
 const initialForm = {
   fullName: "",
@@ -30,6 +31,17 @@ export default function RegisterPage() {
   const [otp, setOtp] = useState("");
   const [otpError, setOtpError] = useState("");
   const [otpMessage, setOtpMessage] = useState("");
+  const [otpExpired, setOtpExpired] = useState(false);
+  const [attemptsExhausted, setAttemptsExhausted] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return undefined;
+    const timer = setTimeout(() => {
+      setResendCooldown((remaining) => Math.max(0, remaining - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [resendCooldown]);
 
   function updateField(event) {
     const { name, value } = event.target;
@@ -46,11 +58,20 @@ export default function RegisterPage() {
 
     setLoading(true);
     try {
-      await register(form);
+      const registration = await register(form);
+      const otpState = getRegistrationOtpState(registration);
+      if (registration.email) {
+        setForm((current) => ({ ...current, email: registration.email }));
+      }
+      setOtpExpired(otpState.otpExpired);
+      setAttemptsExhausted(otpState.attemptsExhausted);
+      setResendCooldown(otpState.resendAfterSeconds);
+      setOtpMessage(otpState.message);
       setOtpError("");
       setOtpStep(true);
     } catch (requestError) {
       if (requestError.code === "EMAIL_PROVIDER_DISABLED" || requestError.code === "EMAIL_DELIVERY_FAILED") {
+        setResendCooldown(60);
         setOtpError(requestError.message);
         setOtpStep(true);
         return;
@@ -81,8 +102,11 @@ export default function RegisterPage() {
     setOtpMessage("");
     setLoading(true);
     try {
-      await resendRegistrationOtp(form.email);
-      setOtpMessage("If this account is awaiting verification, a new code has been sent.");
+      const result = await resendRegistrationOtp(form.email);
+      setOtpExpired(false);
+      setAttemptsExhausted(false);
+      setResendCooldown(Number(result.resendAfterSeconds) || 60);
+      setOtpMessage("A new verification code has been sent to your email.");
     } catch (requestError) {
       setOtpError(requestError.message || t("auth.registrationError"));
     } finally {
@@ -111,8 +135,10 @@ export default function RegisterPage() {
           <Input label="Email verification code" id="register-otp" name="otp" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" required />
           {otpError && <p className="text-sm font-semibold text-[var(--color-error)]" role="alert">{otpError}</p>}
           {otpMessage && <p className="text-sm text-[var(--color-success)]" role="status">{otpMessage}</p>}
-          <Button type="submit" size="lg" disabled={loading || otp.length !== 6}>{loading ? "Verifying..." : "Verify and create account"}</Button>
-          <button type="button" onClick={handleResendOtp} disabled={loading} className="text-sm font-bold text-[var(--color-primary)]">Resend OTP</button>
+          <Button type="submit" size="lg" disabled={loading || otp.length !== 6 || otpExpired || attemptsExhausted}>{loading ? "Verifying..." : "Verify and create account"}</Button>
+          {resendCooldown > 0
+            ? <p className="text-center text-sm text-[var(--color-muted)]" role="status">Resend available in {resendCooldown} seconds.</p>
+            : <button type="button" onClick={handleResendOtp} disabled={loading} className="text-sm font-bold text-[var(--color-primary)]">Resend OTP</button>}
         </form>
       </AuthLayout>
     );
