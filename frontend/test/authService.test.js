@@ -320,3 +320,24 @@ test("forgot and reset password call the matching APIs and clear the session mar
     restoreDocument();
   }
 });
+
+test("reset password rejects an unconfirmed response and preserves the session marker", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreDocument = installCookieJar();
+  const { resetPassword, setSessionMarker, hasSessionMarker } = await import("../src/services/authService.js");
+  document.cookie = "pujaconnect_csrf=reset-csrf; Path=/";
+  setSessionMarker();
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ success: false, message: "Reset was not confirmed" })
+  });
+
+  try {
+    await assert.rejects(resetPassword("opaque-reset-token", "welcome123"), /Reset was not confirmed/);
+    assert.equal(hasSessionMarker(), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreDocument();
+  }
+});

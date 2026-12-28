@@ -140,6 +140,9 @@ export async function resetPassword(token, password) {
     method: "POST",
     body: JSON.stringify({ token, password })
   });
+  if (payload.success !== true) {
+    throw new Error(payload.message || "Password reset was not confirmed");
+  }
   clearSessionMarker();
   return payload;
 }
