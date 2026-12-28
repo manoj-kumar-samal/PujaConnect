@@ -4,17 +4,19 @@ import { User } from "../models/User.js";
 import { Counter } from "../models/Counter.js";
 import { AuditLog } from "../models/AuditLog.js";
 
-export async function generateMembershipNumber(joiningDate = new Date()) {
+export async function generateMembershipNumber(joiningDate = new Date(), { session } = {}) {
   const year = new Date(joiningDate).getUTCFullYear();
   const key = `memberNumber:${year}`;
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const counter = await Counter.findOneAndUpdate(
       { _id: key },
       { $inc: { sequence: 1 } },
-      { returnDocument: "after", upsert: true, setDefaultsOnInsert: true }
+      { returnDocument: "after", upsert: true, setDefaultsOnInsert: true, ...(session ? { session } : {}) }
     );
     const number = `BC-${year}-${String(counter.sequence).padStart(4, "0")}`;
-    const exists = await Member.exists({ membershipNumber: number });
+    const existsQuery = Member.exists({ membershipNumber: number });
+    if (session) existsQuery.session(session);
+    const exists = await existsQuery;
     if (!exists) return number;
   }
   throw new Error("Unable to allocate a unique membership number");

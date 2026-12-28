@@ -1,4 +1,5 @@
 import { z } from "zod";
+import crypto from "node:crypto";
 import mongoose from "mongoose";
 import { env } from "../config/env.js";
 import { createToken } from "../middleware/auth.middleware.js";
@@ -18,6 +19,7 @@ import { Member } from "../models/Member.js";
 import { createNotificationSafely } from "../services/notification.service.js";
 import { requestEmailVerification, verifyEmailToken } from "../services/email.service.js";
 import { uploadMediaToStorage, deleteMediaFromStorage } from "../services/media.service.js";
+import { withVerificationStage } from "../utils/verificationDiagnostics.js";
 
 const loginSchema = z.object({
   identifier: z.string().trim().min(3).max(254).optional(),
@@ -125,29 +127,22 @@ export async function resendRegistrationOtpController(req, res, next) {
 }
 
 export async function verifyRegistrationOtpController(req, res, next) {
+  const correlationId = crypto.randomUUID();
+  req.correlationId = correlationId;
+  res.setHeader("X-Correlation-ID", correlationId);
   try {
-    const input = validate(z.object({
-      email: z.string().trim().email().toLowerCase().max(254),
-      otp: z.string().regex(/^\d{6}$/)
-    }).strict(), req.body);
-    const { user, isNewRegistration } = await verifyRegistrationOtp(input);
-    if (isNewRegistration) {
-      await AuditLog.create({
-        action: "USER_PUBLIC_REGISTRATION",
-        actorId: user._id,
-        targetId: user._id,
-        details: {
-          role: "MEMBER",
-          accountStatus: user.accountStatus,
-          phoneProvided: Boolean(user.phone),
-          emailVerified: user.emailVerified
-        },
-        ipAddress: req.ip
-      });
-    }
-    const token = createToken(user);
-    setAuthCookie(res, token);
-    res.status(201).json({ success: true, data: { user: user.toSafeObject() } });
+    const input = await withVerificationStage(correlationId, "request.validation", async () =>
+      validate(z.object({
+        email: z.string().trim().email().toLowerCase().max(254),
+        otp: z.string().regex(/^\d{6}$/)
+      }).strict(), req.body)
+    );
+    const { user } = await verifyRegistrationOtp(input, { correlationId, ipAddress: req.ip });
+    const token = await withVerificationStage(correlationId, "response.token_create", async () => createToken(user));
+    await withVerificationStage(correlationId, "response.cookie_set", async () => setAuthCookie(res, token));
+    await withVerificationStage(correlationId, "response.send", async () =>
+      res.status(201).json({ success: true, data: { user: user.toSafeObject() } })
+    );
   } catch (error) {
     next(error);
   }

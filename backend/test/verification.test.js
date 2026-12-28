@@ -1,7 +1,7 @@
 import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
-import { MongoMemoryServer } from "mongodb-memory-server";
+import { MongoMemoryReplSet } from "mongodb-memory-server";
 
 process.env.NODE_ENV = "test";
 process.env.JWT_SECRET = "test-secret-that-is-at-least-32-characters-long";
@@ -14,6 +14,8 @@ process.env.OTP_HASH_SECRET = "test-otp-secret-that-is-at-least-32-characters";
 const { EmailVerification } = await import("../src/models/EmailVerification.js");
 const { User } = await import("../src/models/User.js");
 const { Member } = await import("../src/models/Member.js");
+const { Counter } = await import("../src/models/Counter.js");
+const { AuditLog } = await import("../src/models/AuditLog.js");
 const { hashPassword } = await import("../src/utils/password.js");
 const {
   login,
@@ -54,8 +56,9 @@ async function sendRegistrationOtp(userId, email) {
 let mongod;
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({
+  mongod = await MongoMemoryReplSet.create({
     binary: { version: "7.0.24" },
+    replSet: { count: 1 },
     instance: { launchTimeout: 60_000 }
   });
   await mongoose.connect(mongod.getUri());
@@ -64,6 +67,12 @@ before(async () => {
 beforeEach(async () => {
   deliveredOtp = null;
   await mongoose.connection.db.dropDatabase();
+  await Promise.all([
+    EmailVerification.createIndexes(),
+    Member.createIndexes(),
+    Counter.createIndexes(),
+    AuditLog.createIndexes()
+  ]);
 });
 
 after(async () => {

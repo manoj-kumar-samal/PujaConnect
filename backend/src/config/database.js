@@ -6,6 +6,7 @@ export async function connectDatabase() {
 
   if (env.MONGODB_URI) {
     await mongoose.connect(env.MONGODB_URI, {
+      dbName: env.MONGODB_DATABASE,
       serverSelectionTimeoutMS: 5000
     });
     return;

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { OAuth2Client } from "google-auth-library";
 import { env } from "../config/env.js";
 import { EmailVerification } from "../models/EmailVerification.js";
+import { withVerificationStage } from "../utils/verificationDiagnostics.js";
 import { User } from "../models/User.js";
 
 const GMAIL_API_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
@@ -289,67 +290,113 @@ export async function requestRegistrationEmailOtp(userId, email, {
   };
 }
 
-export async function consumeRegistrationEmailOtp(email, otp) {
+export async function validateRegistrationEmailOtp(email, otp, { correlationId } = {}) {
   const normalizedEmail = normalizeEmail(email);
   const normalizedOtp = String(otp || "");
-  if (!/^\d{6}$/.test(normalizedOtp)) {
+  await withVerificationStage(correlationId, "otp.challenge.input_validate", async () => {
+    if (/^\d{6}$/.test(normalizedOtp)) return;
     const error = new Error("Enter a valid 6-digit verification code");
     error.statusCode = 400;
+    error.code = "OTP_FORMAT_INVALID";
     throw error;
-  }
+  });
 
-  const verification = await EmailVerification.findOne({
-    email: normalizedEmail,
-    purpose: "REGISTRATION",
-    method: "OTP"
-  }).select("+tokenHash");
-  if (!verification) {
+  const verification = await withVerificationStage(correlationId, "otp.challenge.lookup", () =>
+    EmailVerification.findOne({
+      email: normalizedEmail,
+      purpose: "REGISTRATION",
+      method: "OTP"
+    }).select("+tokenHash")
+  );
+  await withVerificationStage(correlationId, "otp.challenge.validate", async () => {
+    if (verification) return;
     const error = new Error("Verification code is invalid or expired");
     error.statusCode = 400;
+    error.code = "OTP_CHALLENGE_MISSING";
     throw error;
-  }
+  });
   const now = new Date();
   if (verification.expiresAt <= now) {
-    await EmailVerification.deleteOne({ _id: verification._id });
-    const error = new Error("Verification code has expired");
-    error.statusCode = 400;
-    throw error;
+    await withVerificationStage(correlationId, "otp.challenge.expiration_cleanup", async () => {
+      await EmailVerification.deleteOne({
+        _id: verification._id,
+        tokenHash: verification.tokenHash,
+        expiresAt: verification.expiresAt
+      });
+      const error = new Error("Verification code has expired");
+      error.statusCode = 400;
+      error.code = "OTP_CHALLENGE_EXPIRED";
+      throw error;
+    });
   }
-  if (verification.attemptsRemaining <= 0) {
+  await withVerificationStage(correlationId, "otp.challenge.attempts_validate", async () => {
+    if (verification.attemptsRemaining > 0) return;
     const error = new Error("Maximum verification attempts exceeded");
     error.statusCode = 429;
+    error.code = "OTP_ATTEMPTS_EXHAUSTED";
     throw error;
-  }
-
-  const candidateHash = Buffer.from(hashRegistrationOtp(normalizedOtp), "hex");
-  const storedHash = Buffer.from(verification.tokenHash, "hex");
-  if (candidateHash.length !== storedHash.length || !crypto.timingSafeEqual(candidateHash, storedHash)) {
-    const updated = await EmailVerification.findOneAndUpdate(
-      { _id: verification._id, attemptsRemaining: { $gt: 0 }, expiresAt: { $gt: now } },
-      { $inc: { attemptsRemaining: -1 } },
-      { returnDocument: "after" }
-    );
-    if (!updated || updated.attemptsRemaining <= 0) {
-      const error = new Error("Maximum verification attempts exceeded");
-      error.statusCode = 429;
-      throw error;
-    }
-    const error = new Error("Verification code is incorrect");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  const consumed = await EmailVerification.findOneAndDelete({
-    _id: verification._id,
-    tokenHash: verification.tokenHash,
-    expiresAt: { $gt: now },
-    attemptsRemaining: { $gt: 0 }
   });
-  if (!consumed) {
+
+  const matches = await withVerificationStage(correlationId, "otp.challenge.compare", async () => {
+    const candidateHash = Buffer.from(hashRegistrationOtp(normalizedOtp), "hex");
+    const storedHash = Buffer.from(verification.tokenHash, "hex");
+    return candidateHash.length === storedHash.length && crypto.timingSafeEqual(candidateHash, storedHash);
+  });
+  if (!matches) {
+    const updated = await withVerificationStage(correlationId, "otp.attempt.decrement", () =>
+      EmailVerification.findOneAndUpdate(
+        {
+          _id: verification._id,
+          tokenHash: verification.tokenHash,
+          attemptsRemaining: { $gt: 0 },
+          expiresAt: { $gt: now }
+        },
+        { $inc: { attemptsRemaining: -1 } },
+        { returnDocument: "after" }
+      )
+    );
+    await withVerificationStage(correlationId, "otp.attempt.result", async () => {
+      if (!updated) {
+        const error = new Error("Verification code is invalid, expired, or already used");
+        error.statusCode = 400;
+        error.code = "OTP_CHALLENGE_UNAVAILABLE";
+        throw error;
+      }
+      if (updated.attemptsRemaining <= 0) {
+        const error = new Error("Maximum verification attempts exceeded");
+        error.statusCode = 429;
+        error.code = "OTP_ATTEMPTS_EXHAUSTED";
+        throw error;
+      }
+      const error = new Error("Verification code is incorrect");
+      error.statusCode = 400;
+      error.code = "OTP_INCORRECT";
+      throw error;
+    });
+  }
+
+  return verification;
+}
+
+export async function consumeRegistrationEmailOtp(verification, { correlationId, session } = {}) {
+  const now = new Date();
+  const consumed = await withVerificationStage(correlationId, "otp.challenge.consume", () =>
+    EmailVerification.findOneAndDelete({
+      _id: verification._id,
+      tokenHash: verification.tokenHash,
+      expiresAt: { $gt: now },
+      attemptsRemaining: { $gt: 0 },
+      purpose: "REGISTRATION",
+      method: "OTP"
+    }).session(session)
+  );
+  await withVerificationStage(correlationId, "otp.challenge.consume.validate", async () => {
+    if (consumed) return;
     const error = new Error("Verification code is invalid, expired, or already used");
     error.statusCode = 400;
+    error.code = "OTP_CHALLENGE_UNAVAILABLE";
     throw error;
-  }
+  });
   return { userId: consumed.userId, email: consumed.email };
 }
 

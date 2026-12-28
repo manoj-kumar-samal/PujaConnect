@@ -1,15 +1,19 @@
 import crypto from "node:crypto";
+import mongoose from "mongoose";
 import { env } from "../config/env.js";
 import { USER_ROLES, User } from "../models/User.js";
 import { Member } from "../models/Member.js";
+import { AuditLog } from "../models/AuditLog.js";
 import { hashPassword, verifyPassword, validatePasswordStrength } from "../utils/password.js";
 import { generateMembershipNumber } from "./member.service.js";
 import {
   consumeRegistrationEmailOtp,
   requestEmailVerification,
-  requestRegistrationEmailOtp
+  requestRegistrationEmailOtp,
+  validateRegistrationEmailOtp
 } from "./email.service.js";
 import { normalizeIndianMobile } from "../utils/phone.js";
+import { withVerificationStage } from "../utils/verificationDiagnostics.js";
 
 function normalizeEmail(email) {
   return String(email || "").trim().toLowerCase();
@@ -151,45 +155,94 @@ export async function resendRegistrationOtp({ email }, {
   return sendRegistrationOtp(user._id, normalizedEmail);
 }
 
-export async function verifyRegistrationOtp({ email, otp }) {
+export async function verifyRegistrationOtp(
+  { email, otp },
+  { correlationId = crypto.randomUUID(), ipAddress = null } = {}
+) {
   const normalizedEmail = normalizeEmail(email);
-  const consumed = await consumeRegistrationEmailOtp(normalizedEmail, otp);
-  const user = await User.findOne({ _id: consumed.userId, email: consumed.email });
-  if (!user) {
-    const error = new Error("Account could not be verified");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  const isNewRegistration = user.accountStatus === "PENDING_VERIFICATION";
-  if (isNewRegistration) {
-    const linkedMember = await Member.findOne({ linkedUserId: user._id });
-    if (!linkedMember) {
-      const historicalMember = await Member.findOne({ email: user.email, linkedUserId: null });
-      if (historicalMember) {
-        historicalMember.linkedUserId = user._id;
-        historicalMember.updatedBy = user._id;
-        await historicalMember.save();
-      } else {
-        await Member.create({
-          fullName: user.fullName,
-          phone: user.phone,
-          email: user.email,
-          address: "Address pending",
-          status: "ACTIVE",
-          linkedUserId: user._id,
-          joiningDate: new Date(),
-          membershipNumber: await generateMembershipNumber(),
-          createdBy: user._id,
-          updatedBy: user._id
+  const verification = await validateRegistrationEmailOtp(normalizedEmail, otp, { correlationId });
+  const session = await withVerificationStage(correlationId, "verification.session_start", () =>
+    mongoose.startSession()
+  );
+  try {
+    return await withVerificationStage(correlationId, "verification.transaction", () =>
+      session.withTransaction(async () => {
+        const consumed = await consumeRegistrationEmailOtp(verification, { correlationId, session });
+        const user = await withVerificationStage(correlationId, "account.lookup", () =>
+          User.findOne({ _id: consumed.userId, email: consumed.email }).session(session)
+        );
+        await withVerificationStage(correlationId, "account.validate", async () => {
+          if (user) return;
+          const error = new Error("Account could not be verified");
+          error.statusCode = 400;
+          error.code = "OTP_ACCOUNT_MISSING";
+          throw error;
         });
-      }
-    }
-    user.accountStatus = "ACTIVE";
+
+        const isNewRegistration = user.accountStatus === "PENDING_VERIFICATION";
+        if (isNewRegistration) {
+          const linkedMember = await withVerificationStage(correlationId, "member.linked_lookup", () =>
+            Member.findOne({ linkedUserId: user._id }).session(session)
+          );
+          if (!linkedMember) {
+            const historicalMember = await withVerificationStage(correlationId, "member.historical_lookup", () =>
+              Member.findOne({ email: user.email, linkedUserId: null }).session(session)
+            );
+            if (historicalMember) {
+              historicalMember.linkedUserId = user._id;
+              historicalMember.updatedBy = user._id;
+              await withVerificationStage(correlationId, "member.historical_link", () =>
+                historicalMember.save({ session })
+              );
+            } else {
+              const joiningDate = new Date();
+              const membershipNumber = await withVerificationStage(correlationId, "member.number_generation", () =>
+                generateMembershipNumber(joiningDate, { session })
+              );
+              await withVerificationStage(correlationId, "member.create", () =>
+                Member.create([{
+                  fullName: user.fullName,
+                  phone: user.phone,
+                  email: user.email,
+                  address: "Address pending",
+                  status: "ACTIVE",
+                  linkedUserId: user._id,
+                  joiningDate,
+                  membershipNumber,
+                  createdBy: user._id,
+                  updatedBy: user._id
+                }], { session })
+              );
+            }
+          }
+          user.accountStatus = "ACTIVE";
+        }
+        user.emailVerified = true;
+        await withVerificationStage(correlationId, "account.update", () => user.save({ session }));
+
+        if (isNewRegistration) {
+          await withVerificationStage(correlationId, "registration.audit_log", () =>
+            AuditLog.create([{
+              action: "USER_PUBLIC_REGISTRATION",
+              actorId: user._id,
+              targetId: user._id,
+              details: {
+                role: "MEMBER",
+                accountStatus: user.accountStatus,
+                phoneProvided: Boolean(user.phone),
+                emailVerified: user.emailVerified
+              },
+              ipAddress
+            }], { session })
+          );
+        }
+
+        return { user, isNewRegistration };
+      })
+    );
+  } finally {
+    await withVerificationStage(correlationId, "verification.session_end", () => session.endSession());
   }
-  user.emailVerified = true;
-  await user.save();
-  return { user, isNewRegistration };
 }
 
 export async function requestPasswordReset(email) {

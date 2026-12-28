@@ -2,7 +2,7 @@ import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import mongoose from "mongoose";
-import { MongoMemoryServer } from "mongodb-memory-server";
+import { MongoMemoryReplSet } from "mongodb-memory-server";
 import supertest from "supertest";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -33,6 +33,8 @@ const { User } = await import("../src/models/User.js");
 const { Member } = await import("../src/models/Member.js");
 const { Notification } = await import("../src/models/Notification.js");
 const { EmailVerification } = await import("../src/models/EmailVerification.js");
+const { AuditLog } = await import("../src/models/AuditLog.js");
+const { Counter } = await import("../src/models/Counter.js");
 const { registerPublicAccount } = await import("../src/services/auth.service.js");
 const { requestRegistrationEmailOtp } = await import("../src/services/email.service.js");
 const { getDashboardSummary } = await import("../src/services/dashboard.service.js");
@@ -67,8 +69,9 @@ async function completeRegistration(request, email, otp = deliveredRegistrationO
 }
 
 before(async () => {
-  mongod = await MongoMemoryServer.create({
+  mongod = await MongoMemoryReplSet.create({
     binary: { version: "7.0.24" },
+    replSet: { count: 1 },
     instance: { launchTimeout: 60_000 }
   });
   await mongoose.connect(mongod.getUri());
@@ -79,6 +82,12 @@ before(async () => {
 beforeEach(async () => {
   deliveredRegistrationOtp = null;
   await mongoose.connection.db.dropDatabase();
+  await Promise.all([
+    EmailVerification.createIndexes(),
+    Member.createIndexes(),
+    Counter.createIndexes(),
+    AuditLog.createIndexes()
+  ]);
 });
 
 after(async () => {
@@ -175,7 +184,7 @@ test("all four roles can update and protect their own profile and password", asy
     const profile = await request.patch("/api/v1/auth/me/profile")
       .set(auth(token))
       .send({ fullName: `${role} Updated`, phone: "9876543210" });
-    assert.equal(profile.status, 200);
+    assert.equal(profile.status, 200, JSON.stringify(profile.body));
     assert.equal(profile.body.data.user.fullName, `${role} Updated`);
     assert.equal(profile.body.data.user.role, role);
     assert.equal(profile.body.data.user.phoneVerified, false);
@@ -408,6 +417,180 @@ test("verification endpoint reports a missing OTP challenge as a client error", 
   const response = await completeRegistration(request, "missing-challenge@test.local", "123456");
   assert.equal(response.status, 400);
   assert.equal(response.body.message, "Verification code is invalid or expired");
+});
+
+test("verification logs member-write failures safely and returns a generic server error", async () => {
+  await registerWithTestEmail({
+    fullName: "Member Write Failure",
+    email: "member-write-failure@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  });
+
+  const originalCreate = Member.create;
+  const originalConsoleError = console.error;
+  const loggedErrors = [];
+  Member.create = async () => {
+    const error = new Error("Injected member persistence failure");
+    error.code = "TEST_WRITE_FAILURE";
+    throw error;
+  };
+  console.error = (entry) => loggedErrors.push(String(entry));
+
+  let response;
+  try {
+    response = await completeRegistration(request, "member-write-failure@test.local");
+  } finally {
+    Member.create = originalCreate;
+    console.error = originalConsoleError;
+  }
+
+  assert.equal(response.status, 500);
+  assert.deepEqual(response.body, { success: false, message: "Internal server error" });
+  const diagnostic = loggedErrors.map((entry) => JSON.parse(entry))
+    .find((entry) => entry.stage === "member.create");
+  assert.ok(diagnostic);
+  assert.equal(diagnostic.outcome, "error");
+  assert.equal(diagnostic.errorClass, "Error");
+  assert.equal(diagnostic.errorCode, "TEST_WRITE_FAILURE");
+  assert.ok(diagnostic.correlationId);
+  assert.ok(diagnostic.stack);
+  assert.equal(JSON.stringify(diagnostic).includes("member-write-failure@test.local"), false);
+  assert.equal(JSON.stringify(diagnostic).includes("Injected member persistence failure"), false);
+  assert.equal(response.headers["x-correlation-id"], diagnostic.correlationId);
+  assert.ok(await EmailVerification.exists({ email: "member-write-failure@test.local" }));
+  assert.equal(await Member.countDocuments({ email: "member-write-failure@test.local" }), 0);
+  assert.equal((await User.findOne({ email: "member-write-failure@test.local" })).accountStatus, "PENDING_VERIFICATION");
+
+  const retried = await completeRegistration(request, "member-write-failure@test.local");
+  assert.equal(retried.status, 201);
+  assert.equal(await Member.countDocuments({ linkedUserId: retried.body.data.user.id }), 1);
+});
+
+test("verification logs account-update failures safely and returns a generic server error", async () => {
+  await registerWithTestEmail({
+    fullName: "Account Update Failure",
+    email: "account-update-failure@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  });
+
+  const originalSave = User.prototype.save;
+  const originalConsoleError = console.error;
+  const loggedErrors = [];
+  User.prototype.save = function (...args) {
+    if (this.email === "account-update-failure@test.local") {
+      const error = new Error("Injected account persistence failure");
+      error.code = "TEST_WRITE_FAILURE";
+      return Promise.reject(error);
+    }
+    return originalSave.apply(this, args);
+  };
+  console.error = (entry) => loggedErrors.push(String(entry));
+
+  let response;
+  try {
+    response = await completeRegistration(request, "account-update-failure@test.local");
+  } finally {
+    User.prototype.save = originalSave;
+    console.error = originalConsoleError;
+  }
+
+  assert.equal(response.status, 500);
+  assert.deepEqual(response.body, { success: false, message: "Internal server error" });
+  const diagnostic = loggedErrors.map((entry) => JSON.parse(entry))
+    .find((entry) => entry.stage === "account.update");
+  assert.ok(diagnostic);
+  assert.equal(diagnostic.outcome, "error");
+  assert.equal(diagnostic.errorClass, "Error");
+  assert.equal(diagnostic.errorCode, "TEST_WRITE_FAILURE");
+  assert.ok(diagnostic.correlationId);
+  assert.ok(diagnostic.stack);
+  assert.equal(JSON.stringify(diagnostic).includes("account-update-failure@test.local"), false);
+  assert.equal(JSON.stringify(diagnostic).includes("Injected account persistence failure"), false);
+  assert.ok(await EmailVerification.exists({ email: "account-update-failure@test.local" }));
+  assert.equal(await Member.countDocuments({ email: "account-update-failure@test.local" }), 0);
+  assert.equal((await User.findOne({ email: "account-update-failure@test.local" })).accountStatus, "PENDING_VERIFICATION");
+  const blockedLogin = await request.post("/api/v1/auth/login").send({
+    email: "account-update-failure@test.local",
+    password: "StrongPassword1!"
+  });
+  assert.equal(blockedLogin.status, 403);
+  assert.equal(blockedLogin.body.code, "EMAIL_NOT_VERIFIED");
+
+  const retried = await completeRegistration(request, "account-update-failure@test.local");
+  assert.equal(retried.status, 201);
+  const members = await Member.find({ linkedUserId: retried.body.data.user.id });
+  assert.equal(members.length, 1);
+  assert.match(members[0].membershipNumber, /^BC-\d{4}-0001$/);
+});
+
+test("verification restores challenge and all account writes when registration audit fails", async () => {
+  await registerWithTestEmail({
+    fullName: "Audit Failure",
+    email: "audit-failure@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  });
+
+  const originalCreate = AuditLog.create;
+  const originalConsoleError = console.error;
+  const loggedErrors = [];
+  AuditLog.create = async () => {
+    const error = new Error("Injected audit persistence failure");
+    error.code = "TEST_WRITE_FAILURE";
+    throw error;
+  };
+  console.error = (entry) => loggedErrors.push(String(entry));
+
+  let response;
+  try {
+    response = await completeRegistration(request, "audit-failure@test.local");
+  } finally {
+    AuditLog.create = originalCreate;
+    console.error = originalConsoleError;
+  }
+
+  assert.equal(response.status, 500);
+  assert.deepEqual(response.body, { success: false, message: "Internal server error" });
+  const diagnostic = loggedErrors.map((entry) => JSON.parse(entry))
+    .find((entry) => entry.stage === "registration.audit_log");
+  assert.ok(diagnostic);
+  assert.equal(diagnostic.errorCode, "TEST_WRITE_FAILURE");
+  assert.ok(await EmailVerification.exists({ email: "audit-failure@test.local" }));
+  assert.equal(await Member.countDocuments({ email: "audit-failure@test.local" }), 0);
+  assert.equal((await User.findOne({ email: "audit-failure@test.local" })).accountStatus, "PENDING_VERIFICATION");
+
+  const retried = await completeRegistration(request, "audit-failure@test.local");
+  assert.equal(retried.status, 201);
+  assert.equal(await Member.countDocuments({ linkedUserId: retried.body.data.user.id }), 1);
+  assert.equal(await AuditLog.countDocuments({ action: "USER_PUBLIC_REGISTRATION", targetId: retried.body.data.user.id }), 1);
+});
+
+test("concurrent valid OTP submissions create only one member and audit record", async () => {
+  await registerWithTestEmail({
+    fullName: "Concurrent Verification",
+    email: "concurrent-verification@test.local",
+    phone: "",
+    password: "StrongPassword1!"
+  });
+
+  const responses = await Promise.all([
+    completeRegistration(request, "concurrent-verification@test.local"),
+    completeRegistration(request, "concurrent-verification@test.local")
+  ]);
+  const successful = responses.filter((response) => response.status === 201);
+  assert.equal(successful.length, 1);
+  const userId = successful[0].body.data.user.id;
+  assert.equal(await Member.countDocuments({ linkedUserId: userId }), 1);
+  assert.equal(await AuditLog.countDocuments({ action: "USER_PUBLIC_REGISTRATION", targetId: userId }), 1);
+  assert.equal(await EmailVerification.exists({ email: "concurrent-verification@test.local" }), null);
+});
+
+test("registration and verification share the configured Mongoose database and collection", async () => {
+  assert.equal(EmailVerification.db, mongoose.connection);
+  assert.equal(mongoose.connection.name, process.env.MONGODB_DATABASE);
+  assert.equal(EmailVerification.collection.name, "emailverifications");
 });
 
 test("ADMIN members includes an unverified MEMBER account without a member record", async () => {
