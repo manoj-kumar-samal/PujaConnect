@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
-import { authenticate, optionalAuthenticate, authorizePermissions } from "../middleware/auth.middleware.js";
+import { authenticate, optionalAuthenticate, authorizePermissions, authorize } from "../middleware/auth.middleware.js";
 import { rateLimitKeyGenerator } from "../middleware/rateLimitKeyGenerator.js";
 import {
   activateBankAccount,
@@ -27,6 +27,14 @@ import {
   getDonationReceiptPdf,
   retryDonationReceipt
 } from "../controllers/donation.controller.js";
+import {
+  activateUpiSettings,
+  createUpiSettings,
+  deactivateUpiSettings,
+  getActiveUpiSettings,
+  listUpiSettings,
+  updateUpiSettings
+} from "../controllers/upiSettings.controller.js";
 
 export const donationRouter = Router();
 const publicUpiLimiter = rateLimit({
@@ -39,10 +47,16 @@ const publicUpiLimiter = rateLimit({
 });
 donationRouter.post("/public/upi", publicUpiLimiter, optionalAuthenticate, submitPublicUpiDonation);
 donationRouter.get("/public/bank-account", getActiveBankAccount);
+donationRouter.get("/public/upi-settings", getActiveUpiSettings);
 donationRouter.post("/public", publicUpiLimiter, optionalAuthenticate, submitPublicDonation);
 donationRouter.use(authenticate);
 
 donationRouter.get("/mine", getMyDonations);
+donationRouter.get("/upi-settings", authorize("ADMIN"), listUpiSettings);
+donationRouter.post("/upi-settings", authorize("ADMIN"), createUpiSettings);
+donationRouter.patch("/upi-settings/:id", authorize("ADMIN"), updateUpiSettings);
+donationRouter.post("/upi-settings/:id/activate", authorize("ADMIN"), activateUpiSettings);
+donationRouter.post("/upi-settings/:id/deactivate", authorize("ADMIN"), deactivateUpiSettings);
 donationRouter.get("/bank-accounts", authorizePermissions("committee.bank_accounts.manage"), listBankAccounts);
 donationRouter.post("/bank-accounts", authorizePermissions("committee.bank_accounts.manage"), createBankAccount);
 donationRouter.patch("/bank-accounts/:id", authorizePermissions("committee.bank_accounts.manage"), updateBankAccount);

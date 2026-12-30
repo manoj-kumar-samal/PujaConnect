@@ -6,6 +6,7 @@ const ROLE_NAVIGATION = Object.freeze({
     ["User Management", "/dashboard/users"],
     ["Donations", "/dashboard/donations"],
     ["Bank Accounts", "/dashboard/bank-accounts"],
+    ["UPI Settings", "/dashboard/upi-settings"],
     ["Expenses", "/dashboard/expenses"],
     ["Financial Reports", "/dashboard/reports/financial"],
     ["Events", "/dashboard/events"],

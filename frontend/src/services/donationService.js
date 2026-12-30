@@ -43,7 +43,13 @@ export const donationService = {
     return request(`/donations/mine?${search.toString()}`);
   },
   publicBankAccount: () => request("/donations/public/bank-account"),
+  publicUpiSettings: () => request("/donations/public/upi-settings"),
   publicSubmit: (body) => request("/donations/public", { method: "POST", body: JSON.stringify(body) }),
+  upiSettings: () => request("/donations/upi-settings"),
+  createUpiSettings: (body) => request("/donations/upi-settings", { method: "POST", body: JSON.stringify(body) }),
+  updateUpiSettings: (id, body) => request(`/donations/upi-settings/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  activateUpiSettings: (id) => request(`/donations/upi-settings/${id}/activate`, { method: "POST", body: "{}" }),
+  deactivateUpiSettings: (id) => request(`/donations/upi-settings/${id}/deactivate`, { method: "POST", body: "{}" }),
   bankAccounts: () => request("/donations/bank-accounts"),
   createBankAccount: (body) => request("/donations/bank-accounts", { method: "POST", body: JSON.stringify(body) }),
   updateBankAccount: (id, body) => request(`/donations/bank-accounts/${id}`, { method: "PATCH", body: JSON.stringify(body) }),

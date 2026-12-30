@@ -30,12 +30,25 @@ test("create expense and donation forms use simplified fields", () => {
   assert.equal(donation.includes('id="notes"'), false);
 });
 
-test("public donations retain UPI Intent and offer bank transfer without QR assets", () => {
+test("public donations keep UPI submission and show bank details without a transfer submission path", () => {
   const form = fs.readFileSync(new URL("../src/components/public/DonationForm.jsx", import.meta.url), "utf8");
   const page = fs.readFileSync(new URL("../src/components/public/DonatePageContent.jsx", import.meta.url), "utf8");
   assert.match(form, /upi:\/\/pay\?/);
   assert.match(form, /BANK_TRANSFER/);
   assert.match(form, /publicBankAccount/);
+  assert.match(form, /if \(paymentMethod !== "UPI"\) return;/);
+  assert.match(form, /paymentMethod: "UPI"/);
+  assert.match(form, /Copy UPI ID/);
+  assert.match(form, /bankAccount\.accountHolderName/);
+  assert.match(form, /bankAccount\.bankName/);
+  assert.match(form, /bankAccount\.accountNumber/);
+  assert.match(form, /bankAccount\.ifscCode/);
+  assert.match(form, /bankAccount\.branchName/);
+  assert.match(form, /Copy bank details/);
+  assert.match(form, /navigator\.clipboard\.writeText\(details\)/);
+  assert.match(form, /Transfer your donation using PhonePe or any banking app\./);
+  assert.doesNotMatch(form, /bankAccountId|bankAccountUpdatedAt/);
+  assert.doesNotMatch(form, /Submit Bank Transfer|type=["']file["']|type=["']checkbox["']/i);
   assert.doesNotMatch(form, /committee-upi-qr|qrMissing|Treasurer-authorized UPI QR/i);
   assert.doesNotMatch(page, /Scan the displayed Treasurer-authorized QR/i);
 });
@@ -46,6 +59,17 @@ test("cash receipt confirmation and Admin-only bank account settings are present
   assert.match(donationForm, /cashReceivedConfirmed/);
   assert.doesNotMatch(donationForm, /<option>\{tUi\("ONLINE"\)\}<\/option>/);
   assert.match(bankSettings, /user\?\.role !== "ADMIN"/);
+});
+
+test("UPI settings are Admin-only and public UPI details are loaded dynamically", () => {
+  const upiSettings = fs.readFileSync(new URL("../src/app/dashboard/upi-settings/page.jsx", import.meta.url), "utf8");
+  const form = fs.readFileSync(new URL("../src/components/public/DonationForm.jsx", import.meta.url), "utf8");
+  assert.match(upiSettings, /user\?\.role !== "ADMIN"/);
+  assert.match(form, /publicUpiSettings\(\)/);
+  assert.match(form, /encodeURIComponent\(upiId\)/);
+  assert.match(form, /encodeURIComponent\(payeeName\)/);
+  assert.match(form, /disabled=\{saving \|\| loadingUpi \|\| !upiSettings\}/);
+  assert.doesNotMatch(form, /7205086229-2@ibl|MANOJ KUMAR SAHOO/);
 });
 
 test("expense UI has no approve or reject workflow", () => {

@@ -66,12 +66,21 @@ const publicDonationSchema = z.object({
   donorPhone: z.union([phoneSchema, z.literal("")]).optional().transform((v) => v || null),
   donorEmail: z.union([z.string().email().trim().toLowerCase(), z.literal("")]).optional().transform((v) => v || null),
   amountPaise: z.number().int().min(100).max(100000000000),
-  transactionReference: z.string().trim().min(6).max(100).regex(/^[A-Za-z0-9._-]+$/, "Invalid transaction reference"),
+  transactionReference: z.string().trim().max(100).optional().transform((value) => value || null),
   bankAccountId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional(),
   bankAccountUpdatedAt: z.coerce.date().optional(),
   purpose: z.enum(DONATION_PURPOSES).default("SARASWATI_PUJA_2027"),
   donationDate: z.coerce.date().optional()
 }).strict().superRefine((input, ctx) => {
+  if (input.paymentMethod === "BANK_TRANSFER" && !input.transactionReference) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["transactionReference"], message: "Transaction reference is required for bank transfers" });
+  }
+  if (
+    input.transactionReference &&
+    (input.transactionReference.length < 6 || !/^[A-Za-z0-9._-]+$/.test(input.transactionReference))
+  ) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["transactionReference"], message: "Invalid transaction reference" });
+  }
   if (input.paymentMethod === "BANK_TRANSFER" && !input.bankAccountId) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["bankAccountId"], message: "Bank account details are required" });
   }
@@ -260,9 +269,11 @@ async function submitPublicDonationRequest(req, res, next) {
     )) {
       return res.status(409).json({ success: false, message: "The displayed bank account is no longer available. Refresh and try again." });
     }
-    const existingReference = await Donation.exists({ transactionReference: input.transactionReference });
-    if (existingReference) {
-      return res.status(409).json({ success: false, message: "This transaction reference has already been submitted" });
+    if (input.transactionReference) {
+      const existingReference = await Donation.exists({ transactionReference: input.transactionReference });
+      if (existingReference) {
+        return res.status(409).json({ success: false, message: "This transaction reference has already been submitted" });
+      }
     }
     const donationDate = input.donationDate || new Date();
     const submissionSource = input.paymentMethod === "UPI" ? "PUBLIC_UPI" : "PUBLIC_BANK_TRANSFER";

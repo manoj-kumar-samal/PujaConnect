@@ -16,7 +16,7 @@ test("each role has exactly one entry per menu label and href", () => {
 
 test("dashboard navigation derives menu items from backend permissions", () => {
   assert.deepEqual(labels({ role: "ADMIN", permissions: ["*"] }), [
-    "Dashboard", "My Donations", "Members", "User Management", "Donations", "Bank Accounts", "Expenses",
+    "Dashboard", "My Donations", "Members", "User Management", "Donations", "Bank Accounts", "UPI Settings", "Expenses",
     "Financial Reports", "Events", "Announcements", "Tasks", "Gallery", "Settings"
   ]);
 
@@ -24,6 +24,8 @@ test("dashboard navigation derives menu items from backend permissions", () => {
     role: "SECRETARY",
     permissions: ["members.view", "events.view", "donations.view", "expenses.view", "announcements.view", "announcements.manage", "tasks.view", "reports.financial.view"]
   }), ["Dashboard", "My Donations", "Members", "Events", "Announcements", "Tasks", "Gallery", "Settings"]);
+  assert.equal(labels({ role: "TREASURER", permissions: ["*"] }).includes("UPI Settings"), false);
+  assert.equal(labels({ role: "MEMBER", permissions: ["*"] }).includes("UPI Settings"), false);
 
   const treasurer = getDashboardNavigation({
     role: "TREASURER",

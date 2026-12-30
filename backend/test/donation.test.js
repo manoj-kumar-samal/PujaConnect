@@ -22,6 +22,7 @@ let secretaryToken;
 const { User } = await import("../src/models/User.js");
 const { Donation } = await import("../src/models/Donation.js");
 const { CommitteeBankAccount } = await import("../src/models/CommitteeBankAccount.js");
+const { UpiSettings } = await import("../src/models/UpiSettings.js");
 const { AuditLog } = await import("../src/models/AuditLog.js");
 const { Notification } = await import("../src/models/Notification.js");
 const { createToken } = await import("../src/middleware/auth.middleware.js");
@@ -114,7 +115,7 @@ before(async () => {
 
 beforeEach(async () => {
   await mongoose.connection.db.dropDatabase();
-  await Promise.all([Donation.syncIndexes(), CommitteeBankAccount.syncIndexes()]);
+  await Promise.all([Donation.syncIndexes(), CommitteeBankAccount.syncIndexes(), UpiSettings.syncIndexes()]);
   const admin = await createUser("ADMIN", 1);
   const treasurer = await createUser("TREASURER", 2);
   const member = await createUser("MEMBER", 3);
@@ -338,6 +339,15 @@ test("public UPI submissions create pending donations and reject duplicates", as
       purpose: "GENERAL"
     });
   assert.equal(duplicate.status, 409);
+
+  const withoutReference = await request.post("/api/v1/donations/public/upi")
+    .set(headers)
+    .send({
+      donorName: "UPI Donor Without Reference",
+      amountPaise: 10000
+    });
+  assert.equal(withoutReference.status, 201);
+  assert.equal(withoutReference.body.data.donation.transactionReference, null);
 });
 
 test("authenticated public submissions cannot link by email alone or impersonate another account", async () => {
@@ -428,6 +438,16 @@ test("Admin bank-account activation is transactional and public submissions snap
 
   const active = (await request.get("/api/v1/donations/public/bank-account")).body.data.bankAccount;
   assert.equal(active.id, second.body.data.bankAccount.id);
+  const missingReference = await request.post("/api/v1/donations/public")
+    .set({ Cookie: "pujaconnect_csrf=test-token", "X-CSRF-Token": "test-token" })
+    .send({
+      paymentMethod: "BANK_TRANSFER",
+      bankAccountId: active.id,
+      bankAccountUpdatedAt: active.updatedAt,
+      donorName: "Bank Donor Without Reference",
+      amountPaise: 50000
+    });
+  assert.equal(missingReference.status, 400);
   const submitted = await request.post("/api/v1/donations/public")
     .set({ Cookie: "pujaconnect_csrf=test-token", "X-CSRF-Token": "test-token" })
     .send({
@@ -480,6 +500,81 @@ test("concurrent bank account activation leaves at most one active account", asy
   ));
   assert.ok(activation.every((response) => [200, 409].includes(response.status)));
   assert.equal(await CommitteeBankAccount.countDocuments({ isActive: true }), 1);
+});
+
+test("Admin can create, update, activate, and deactivate public UPI settings", async () => {
+  const unavailable = await request.get("/api/v1/donations/public/upi-settings");
+  assert.equal(unavailable.status, 200);
+  assert.equal(unavailable.body.data.upiSettings, null);
+
+  const created = await request.post("/api/v1/donations/upi-settings")
+    .set(auth(adminToken))
+    .send({ upiId: "committee@upi", payeeName: "Puja Committee" });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.data.upiSettings.isActive, false);
+
+  const invalid = await request.post("/api/v1/donations/upi-settings")
+    .set(auth(adminToken))
+    .send({ upiId: "not-an-upi-id", payeeName: "Puja Committee" });
+  assert.equal(invalid.status, 400);
+
+  const id = created.body.data.upiSettings.id;
+  const updated = await request.patch(`/api/v1/donations/upi-settings/${id}`)
+    .set(auth(adminToken))
+    .send({ upiId: "newcommittee@bank", payeeName: "Updated Puja Committee" });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.data.upiSettings.upiId, "newcommittee@bank");
+  assert.equal((await request.get("/api/v1/donations/public/upi-settings")).body.data.upiSettings, null);
+
+  const activated = await request.post(`/api/v1/donations/upi-settings/${id}/activate`)
+    .set(auth(adminToken)).send({});
+  assert.equal(activated.status, 200);
+  const publicSettings = (await request.get("/api/v1/donations/public/upi-settings")).body.data.upiSettings;
+  assert.equal(publicSettings.id, id);
+  assert.equal(publicSettings.upiId, "newcommittee@bank");
+  assert.equal(publicSettings.payeeName, "Updated Puja Committee");
+
+  const deactivated = await request.post(`/api/v1/donations/upi-settings/${id}/deactivate`)
+    .set(auth(adminToken)).send({});
+  assert.equal(deactivated.status, 200);
+  assert.equal((await request.get("/api/v1/donations/public/upi-settings")).body.data.upiSettings, null);
+});
+
+test("only Admin can access UPI settings management endpoints", async () => {
+  const created = await request.post("/api/v1/donations/upi-settings")
+    .set(auth(adminToken))
+    .send({ upiId: "committee@upi", payeeName: "Puja Committee" });
+  const id = created.body.data.upiSettings.id;
+  const endpoints = [
+    () => request.get("/api/v1/donations/upi-settings"),
+    () => request.post("/api/v1/donations/upi-settings").send({ upiId: "another@upi", payeeName: "Other Committee" }),
+    () => request.patch(`/api/v1/donations/upi-settings/${id}`).send({ payeeName: "Changed Committee" }),
+    () => request.post(`/api/v1/donations/upi-settings/${id}/activate`).send({}),
+    () => request.post(`/api/v1/donations/upi-settings/${id}/deactivate`).send({})
+  ];
+  assert.equal((await request.get("/api/v1/donations/upi-settings")).status, 401);
+  for (const token of [treasurerToken, secretaryToken, memberToken]) {
+    for (const endpoint of endpoints) {
+      assert.equal((await endpoint().set(auth(token))).status, 403);
+    }
+  }
+});
+
+test("concurrent UPI setting activation leaves exactly one active configuration", async () => {
+  const settings = await Promise.all([
+    request.post("/api/v1/donations/upi-settings").set(auth(adminToken))
+      .send({ upiId: "first@upi", payeeName: "First Committee" }),
+    request.post("/api/v1/donations/upi-settings").set(auth(adminToken))
+      .send({ upiId: "second@upi", payeeName: "Second Committee" })
+  ]);
+  const activation = await Promise.all(settings.map((response) =>
+    request.post(`/api/v1/donations/upi-settings/${response.body.data.upiSettings.id}/activate`)
+      .set(auth(adminToken)).send({})
+  ));
+  assert.ok(activation.every((response) => [200, 409].includes(response.status)));
+  assert.equal(await UpiSettings.countDocuments({ isActive: true }), 1);
+  const publicSettings = (await request.get("/api/v1/donations/public/upi-settings")).body.data.upiSettings;
+  assert.ok(settings.some((response) => response.body.data.upiSettings.id === publicSettings.id));
 });
 
 test("cash is verified only with staff receipt confirmation and PDF is issued only after verification", async () => {
