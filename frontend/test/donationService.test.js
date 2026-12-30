@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 const { donationService } = await import("../src/services/donationService.js");
 
-test("viewing bank details makes no donation submission and UPI uses the public submission endpoint", async () => {
+test("public settings reads have no side effects and explicit donation service calls retain their endpoint", async () => {
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, options) => {

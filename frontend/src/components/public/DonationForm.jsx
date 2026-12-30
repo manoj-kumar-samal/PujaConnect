@@ -11,9 +11,6 @@ export function DonationForm() {
   const { tUi } = useLanguage();
   const [amountRupees, setAmountRupees] = useState("");
   const [donorName, setDonorName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [email, setEmail] = useState("");
-  const [transactionReference, setTransactionReference] = useState("");
   const [purpose, setPurpose] = useState("SARASWATI_PUJA_2027");
   const [paymentMethod, setPaymentMethod] = useState("UPI");
   const [bankAccount, setBankAccount] = useState(null);
@@ -21,11 +18,9 @@ export function DonationForm() {
   const [upiSettings, setUpiSettings] = useState(null);
   const [loadingUpi, setLoadingUpi] = useState(false);
   const [upiSettingsError, setUpiSettingsError] = useState(false);
-  const [submitted, setSubmitted] = useState(null);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copiedBankDetails, setCopiedBankDetails] = useState(false);
-  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (paymentMethod !== "BANK_TRANSFER") return;
@@ -100,72 +95,20 @@ export function DonationForm() {
     }
   }
 
-  async function submit(event) {
-    event.preventDefault();
-    if (paymentMethod !== "UPI") return;
-    if (!upiSettings || loadingUpi) {
-      setError(tUi("UPI payments are temporarily unavailable. Please contact the committee."));
-      return;
-    }
-    setError("");
-    setSubmitted(null);
-    const rupees = Number(amountRupees);
-    const amountPaise = Math.round(rupees * 100);
-    if (!donorName.trim() || !Number.isSafeInteger(amountPaise) || amountPaise < 100) {
-      setError(tUi("Enter a donor name and an amount of at least ₹1."));
-      return;
-    }
-    if (
-      transactionReference.trim() &&
-      !/^[A-Za-z0-9._-]{6,100}$/.test(transactionReference.trim())
-    ) {
-      setError(tUi("Enter a valid transaction reference."));
-      return;
-    }
-
-    setSaving(true);
-    try {
-      const response = await donationService.publicSubmit({
-        paymentMethod: "UPI",
-        donorName: donorName.trim(),
-        donorPhone: phone.trim(),
-        donorEmail: email.trim(),
-        amountPaise,
-        ...(transactionReference.trim() ? { transactionReference: transactionReference.trim() } : {}),
-        purpose,
-        donationDate: new Date().toISOString()
-      });
-      setSubmitted(response.donation);
-    } catch (requestError) {
-      setError(tUi(requestError.message));
-    } finally {
-      setSaving(false);
-    }
-  }
-
   return (
     <div className="grid gap-5">
-      {!submitted && (
-        <label className="grid gap-2 text-sm font-medium">
-          {tUi("Payment method")}
-          <select className="h-11 rounded-[var(--radius-md)] border border-[var(--color-border)] px-3" value={paymentMethod} onChange={(event) => {
-            setPaymentMethod(event.target.value);
-            setBankAccount(null);
-          }}>
-            <option value="UPI">{tUi("UPI")}</option>
-            <option value="BANK_TRANSFER">{tUi("Bank Transfer")}</option>
-          </select>
-        </label>
-      )}
-      {submitted ? (
-        <div className="rounded-[var(--radius-lg)] border border-[var(--color-success-soft)] bg-[var(--color-surface-soft)] p-5">
-          <p className="font-bold">{tUi("Donation submitted as PENDING.")}</p>
-          <p className="mt-2 text-sm">{tUi("Reference")}: {submitted.donationNumber}</p>
-          {submitted.transactionReference && <p className="mt-1 text-sm">{tUi("Transaction reference")}: {submitted.transactionReference}</p>}
-          <p className="mt-2 text-sm">{tUi("The committee will verify the payment before issuing a receipt.")}</p>
-        </div>
-      ) : paymentMethod === "UPI" ? (
-        <form onSubmit={submit} noValidate className="grid gap-4">
+      <label className="grid gap-2 text-sm font-medium">
+        {tUi("Payment method")}
+        <select className="h-11 rounded-[var(--radius-md)] border border-[var(--color-border)] px-3" value={paymentMethod} onChange={(event) => {
+          setPaymentMethod(event.target.value);
+          setBankAccount(null);
+        }}>
+          <option value="UPI">{tUi("UPI")}</option>
+          <option value="BANK_TRANSFER">{tUi("Bank Transfer")}</option>
+        </select>
+      </label>
+      {paymentMethod === "UPI" ? (
+        <div className="grid gap-4">
             <Card title={tUi("Pay using UPI Intent")}>
               {loadingUpi ? <p>{tUi("Loading UPI details...")}</p> : upiSettings ? (
                 <div className="text-center">
@@ -185,15 +128,7 @@ export function DonationForm() {
               ))}
             </div>
             <Input label={tUi("Donor name")} id="donor-name" value={donorName} onChange={(event) => setDonorName(event.target.value)} required />
-            <Input label={tUi("Phone (optional)")} id="donor-phone" value={phone} onChange={(event) => setPhone(event.target.value)} />
-            <Input label={tUi("Email (optional)")} id="donor-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
             <Input label={tUi("Donation amount (₹)")} id="donor-amount" type="number" min="1" step="1" value={amountRupees} onChange={(event) => setAmountRupees(event.target.value)} required />
-            <Input
-              label={tUi("Transaction reference (optional)")}
-              id="transaction-reference"
-              value={transactionReference}
-              onChange={(event) => setTransactionReference(event.target.value)}
-            />
             <select className="h-11 rounded-[var(--radius-md)] border border-[var(--color-border)] px-3" value={purpose} onChange={(event) => setPurpose(event.target.value)}>
               <option value="GENERAL">{tUi("General")}</option>
               <option value="SARASWATI_PUJA_2027">{tUi("Saraswati Puja 2027")}</option>
@@ -205,8 +140,7 @@ export function DonationForm() {
               </a>
             )}
           {error && <p className="text-sm font-semibold text-[var(--color-error)]" role="alert">{error}</p>}
-          <Button type="submit" disabled={saving || loadingUpi || !upiSettings}>{saving ? tUi("Submitting...") : tUi("Submit donation")}</Button>
-        </form>
+        </div>
       ) : (
         <div className="grid gap-4">
           <Card title={tUi("Bank transfer details")}>

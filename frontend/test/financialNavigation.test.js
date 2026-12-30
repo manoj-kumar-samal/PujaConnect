@@ -30,14 +30,21 @@ test("create expense and donation forms use simplified fields", () => {
   assert.equal(donation.includes('id="notes"'), false);
 });
 
-test("public donations keep UPI submission and show bank details without a transfer submission path", () => {
+test("public donations keep UPI app actions without donation submission and show informational bank details", () => {
   const form = fs.readFileSync(new URL("../src/components/public/DonationForm.jsx", import.meta.url), "utf8");
   const page = fs.readFileSync(new URL("../src/components/public/DonatePageContent.jsx", import.meta.url), "utf8");
   assert.match(form, /upi:\/\/pay\?/);
   assert.match(form, /BANK_TRANSFER/);
   assert.match(form, /publicBankAccount/);
-  assert.match(form, /if \(paymentMethod !== "UPI"\) return;/);
-  assert.match(form, /paymentMethod: "UPI"/);
+  assert.match(form, /publicUpiSettings\(\)/);
+  assert.match(form, /encodeURIComponent\(upiId\)/);
+  assert.match(form, /encodeURIComponent\(payeeName\)/);
+  assert.match(form, /id="donor-name"/);
+  assert.match(form, /id="donor-amount"/);
+  assert.match(form, /value="GENERAL"/);
+  assert.doesNotMatch(form, /transactionReference|transaction-reference|Transaction reference/);
+  assert.doesNotMatch(form, /publicSubmit\(|onSubmit=|type="submit"|Submit donation/);
+  assert.match(form, /Open UPI app/);
   assert.match(form, /Copy UPI ID/);
   assert.match(form, /bankAccount\.accountHolderName/);
   assert.match(form, /bankAccount\.bankName/);
@@ -68,7 +75,7 @@ test("UPI settings are Admin-only and public UPI details are loaded dynamically"
   assert.match(form, /publicUpiSettings\(\)/);
   assert.match(form, /encodeURIComponent\(upiId\)/);
   assert.match(form, /encodeURIComponent\(payeeName\)/);
-  assert.match(form, /disabled=\{saving \|\| loadingUpi \|\| !upiSettings\}/);
+  assert.match(form, /upiSettings && Number\.isFinite\(amountNumber\)/);
   assert.doesNotMatch(form, /7205086229-2@ibl|MANOJ KUMAR SAHOO/);
 });
 
