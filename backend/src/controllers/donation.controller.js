@@ -3,11 +3,15 @@ import mongoose from "mongoose";
 import { Donation, PAYMENT_METHODS, PAYMENT_STATUSES, DONATION_PURPOSES } from "../models/Donation.js";
 import { User } from "../models/User.js";
 import { AuditLog } from "../models/AuditLog.js";
+import { CommitteeBankAccount } from "../models/CommitteeBankAccount.js";
+import { Member } from "../models/Member.js";
 import { generateDonationIdentifiers, recordDonationAudit } from "../services/donation.service.js";
 import { createNotificationSafely, notifyFinancialUsers } from "../services/notification.service.js";
+import { emailDonationReceipt, ensureDonationReceiptPdf } from "../services/donationReceipt.service.js";
 
 const rupeeRegex = /^\d+(\.\d{1,2})?$/;
 const phoneSchema = z.string().trim().min(10).max(20).regex(/^\+?[0-9][0-9\s()-]*$/, "Invalid phone number");
+const NEW_PAYMENT_METHODS = ["CASH", "UPI", "BANK_TRANSFER"];
 
 const createSchema = z.object({
   donorName: z.string().trim().min(2).max(100),
@@ -19,11 +23,12 @@ const createSchema = z.object({
   amountPaise: z.number().int().min(100).max(100000000000),
   amountRupees: z.union([z.number().positive(), z.string().regex(rupeeRegex)]).optional(),
   currency: z.literal("INR").optional(),
-  paymentMethod: z.enum(PAYMENT_METHODS),
+  paymentMethod: z.enum(NEW_PAYMENT_METHODS),
   donationDate: z.coerce.date(),
   purpose: z.enum(DONATION_PURPOSES).default("GENERAL"),
   transactionReference: z.string().trim().max(200).optional().or(z.literal("")).transform((v) => v || null),
-  notes: z.union([z.string().trim().max(2000), z.literal("")]).optional().transform((v) => v || null)
+  notes: z.union([z.string().trim().max(2000), z.literal("")]).optional().transform((v) => v || null),
+  cashReceivedConfirmed: z.boolean().default(false)
 }).strict();
 
 const updateSchema = z.object({
@@ -34,7 +39,7 @@ const updateSchema = z.object({
   donorEmail: z.union([z.string().email().trim().toLowerCase(), z.literal("")]).optional().transform((v) => v || null),
   donorAddress: z.union([z.string().trim().max(500), z.literal("")]).optional().transform((v) => v || null),
   amountPaise: z.number().int().min(100).max(100000000000).optional(),
-  paymentMethod: z.enum(PAYMENT_METHODS).optional(),
+  paymentMethod: z.enum(NEW_PAYMENT_METHODS).optional(),
   transactionReference: z.union([z.string().trim().max(200), z.literal("")]).optional().transform((v) => v || null),
   donationDate: z.coerce.date().optional(),
   purpose: z.enum(DONATION_PURPOSES).optional(),
@@ -55,14 +60,28 @@ function validate(schema, value) {
   return result.data;
 }
 
-const publicUpiSchema = z.object({
+const publicDonationSchema = z.object({
+  paymentMethod: z.enum(["UPI", "BANK_TRANSFER"]),
   donorName: z.string().trim().min(2).max(100),
   donorPhone: z.union([phoneSchema, z.literal("")]).optional().transform((v) => v || null),
+  donorEmail: z.union([z.string().email().trim().toLowerCase(), z.literal("")]).optional().transform((v) => v || null),
   amountPaise: z.number().int().min(100).max(100000000000),
-  transactionReference: z.string().trim().min(6).max(100).regex(/^[A-Za-z0-9._-]+$/, "Invalid UPI transaction reference"),
+  transactionReference: z.string().trim().min(6).max(100).regex(/^[A-Za-z0-9._-]+$/, "Invalid transaction reference"),
+  bankAccountId: z.string().regex(/^[0-9a-fA-F]{24}$/).optional(),
+  bankAccountUpdatedAt: z.coerce.date().optional(),
   purpose: z.enum(DONATION_PURPOSES).default("SARASWATI_PUJA_2027"),
   donationDate: z.coerce.date().optional()
-}).strict();
+}).strict().superRefine((input, ctx) => {
+  if (input.paymentMethod === "BANK_TRANSFER" && !input.bankAccountId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["bankAccountId"], message: "Bank account details are required" });
+  }
+  if (input.paymentMethod === "BANK_TRANSFER" && !input.bankAccountUpdatedAt) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["bankAccountUpdatedAt"], message: "Refresh bank details before submitting" });
+  }
+  if (input.paymentMethod === "UPI" && input.bankAccountId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["bankAccountId"], message: "Bank account details are not valid for UPI" });
+  }
+});
 
 function duplicateError(error) {
   if (error?.code === 11000) {
@@ -120,6 +139,8 @@ function serializeDonation(donation, req) {
   if (req.user.role !== "ADMIN" && req.user.role !== "TREASURER") {
     delete obj.donorAddress;
     delete obj.notes;
+    delete obj.bankAccountId;
+    delete obj.bankAccountSnapshot;
   }
   return obj;
 }
@@ -190,32 +211,87 @@ export async function getDonation(req, res, next) {
   } catch (error) { next(error); }
 }
 
-export async function submitPublicUpiDonation(req, res, next) {
+export async function getMyDonations(req, res, next) {
   try {
-    const input = validate(publicUpiSchema, req.body);
+    const query = z.object({
+      page: z.coerce.number().int().min(1).default(1),
+      limit: z.coerce.number().int().min(1).max(100).default(20)
+    }).safeParse(req.query);
+    if (!query.success) return res.status(400).json({ success: false, message: "Invalid pagination parameters" });
+    const { page, limit } = query.data;
+    const filter = { donorUserId: req.user._id };
+    const [donations, total] = await Promise.all([
+      Donation.find(filter).sort({ donationDate: -1, createdAt: -1 }).skip((page - 1) * limit).limit(limit),
+      Donation.countDocuments(filter)
+    ]);
+    res.json({
+      success: true,
+      data: {
+        donations: donations.map((donation) => serializeDonation(donation, req)),
+        pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
+      }
+    });
+  } catch (error) { next(error); }
+}
+
+async function submitPublicDonationRequest(req, res, next) {
+  try {
+    const input = validate(publicDonationSchema, req.body);
+    let donorUserId = null;
+    if (req.user) {
+      if (input.donorEmail) {
+        const accountEmail = req.user.email?.trim().toLowerCase() || null;
+        if (!req.user.emailVerified || !accountEmail || accountEmail !== input.donorEmail) {
+          return res.status(403).json({
+            success: false,
+            message: "The submitted email must match your verified account email"
+          });
+        }
+        donorUserId = req.user._id;
+      }
+    }
+    const bankAccount = input.paymentMethod === "BANK_TRANSFER"
+      ? await CommitteeBankAccount.findById(input.bankAccountId)
+      : null;
+    if (input.paymentMethod === "BANK_TRANSFER" && (
+      !bankAccount ||
+      !bankAccount.isActive ||
+      bankAccount.updatedAt.getTime() !== input.bankAccountUpdatedAt.getTime()
+    )) {
+      return res.status(409).json({ success: false, message: "The displayed bank account is no longer available. Refresh and try again." });
+    }
     const existingReference = await Donation.exists({ transactionReference: input.transactionReference });
     if (existingReference) {
-      return res.status(409).json({ success: false, message: "This UPI transaction reference has already been submitted" });
+      return res.status(409).json({ success: false, message: "This transaction reference has already been submitted" });
     }
     const donationDate = input.donationDate || new Date();
+    const submissionSource = input.paymentMethod === "UPI" ? "PUBLIC_UPI" : "PUBLIC_BANK_TRANSFER";
     let donation;
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
         const [donationNumber, receiptNumber] = await generateDonationIdentifiers(donationDate);
         donation = await Donation.create({
           donorName: input.donorName,
-          donorMemberId: input.donorMemberId || null,
-          donorUserId: input.donorUserId || null,
           donorPhone: input.donorPhone,
+          donorEmail: input.donorEmail,
+          donorUserId,
           amountPaise: input.amountPaise,
           currency: "INR",
-          paymentMethod: "UPI",
+          paymentMethod: input.paymentMethod,
           transactionReference: input.transactionReference,
+          bankAccountId: bankAccount?._id || null,
+          bankAccountSnapshot: bankAccount ? {
+            accountHolderName: bankAccount.accountHolderName,
+            bankName: bankAccount.bankName,
+            accountNumber: bankAccount.accountNumber,
+            ifscCode: bankAccount.ifscCode,
+            branchName: bankAccount.branchName
+          } : undefined,
           donationDate,
           purpose: input.purpose,
           paymentStatus: "PENDING",
           verificationStatus: "PENDING",
-          submissionSource: "PUBLIC_UPI",
+          submissionSource,
           createdBy: null,
           updatedBy: null,
           donationNumber,
@@ -232,7 +308,7 @@ export async function submitPublicUpiDonation(req, res, next) {
     }
     if (!donation) throw new Error("Unable to submit donation after identifier conflicts");
     await AuditLog.create({
-      action: "PUBLIC_UPI_DONATION_SUBMITTED",
+      action: "PUBLIC_DONATION_SUBMITTED",
       actorId: null,
       targetId: null,
       details: {
@@ -241,8 +317,8 @@ export async function submitPublicUpiDonation(req, res, next) {
         donationNumber: donation.donationNumber,
         receiptNumber: donation.receiptNumber,
         amountPaise: donation.amountPaise,
-        paymentMethod: "UPI",
-        submissionSource: "PUBLIC_UPI"
+        paymentMethod: input.paymentMethod,
+        submissionSource
       },
       ipAddress: req.ip
     });
@@ -273,12 +349,30 @@ export async function submitPublicUpiDonation(req, res, next) {
   } catch (error) { next(duplicateError(error)); }
 }
 
+export async function submitPublicUpiDonation(req, res, next) {
+  req.body = { ...req.body, paymentMethod: "UPI" };
+  return submitPublicDonationRequest(req, res, next);
+}
+
+export async function submitPublicDonation(req, res, next) {
+  return submitPublicDonationRequest(req, res, next);
+}
+
 export async function createDonation(req, res, next) {
   try {
     if (!canView(req.user.role)) return res.status(403).json({ success: false, message: "Only administrators, secretaries and treasurers can create donations" });
     const input = validate(createSchema, req.body);
+    if (input.cashReceivedConfirmed && !canManage(req.user.role)) {
+      return res.status(403).json({ success: false, message: "Only administrators and treasurers can confirm cash receipt" });
+    }
     if (input.donorUserId && !(await User.exists({ _id: input.donorUserId }))) {
       return res.status(400).json({ success: false, message: "Donor account was not found" });
+    }
+    if (input.donorMemberId && !(await Member.exists({ _id: input.donorMemberId }))) {
+      return res.status(400).json({ success: false, message: "Donor member was not found" });
+    }
+    if (input.cashReceivedConfirmed && input.paymentMethod !== "CASH") {
+      return res.status(400).json({ success: false, message: "Cash receipt confirmation is only valid for cash donations" });
     }
     if (input.transactionReference) {
       const existingReference = await Donation.exists({ transactionReference: input.transactionReference });
@@ -289,8 +383,10 @@ export async function createDonation(req, res, next) {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
         const [donationNumber, receiptNumber] = await generateDonationIdentifiers(input.donationDate);
+        const cashVerified = input.paymentMethod === "CASH" && input.cashReceivedConfirmed;
         donation = await Donation.create({
           donorName: input.donorName,
+          donorMemberId: input.donorMemberId || null,
           donorUserId: input.donorUserId || null,
           donorPhone: input.donorPhone,
           donorEmail: input.donorEmail,
@@ -302,8 +398,12 @@ export async function createDonation(req, res, next) {
           donationDate: input.donationDate,
           purpose: input.purpose,
           notes: input.notes,
-          paymentStatus: "PENDING",
-          verificationStatus: "PENDING",
+          paymentStatus: cashVerified ? "VERIFIED" : "PENDING",
+          verificationStatus: cashVerified ? "VERIFIED" : "PENDING",
+          verifiedBy: cashVerified ? req.user._id : null,
+          verifiedAt: cashVerified ? new Date() : null,
+          receiptEmailStatus: input.paymentMethod === "CASH" ? "NOT_APPLICABLE" : "PENDING",
+          submissionSource: req.user.role,
           donationNumber,
           receiptNumber,
           createdBy: req.user._id,
@@ -319,16 +419,33 @@ export async function createDonation(req, res, next) {
       }
     }
     if (!donation) throw new Error("Unable to create donation after repeated identifier conflicts");
-    await recordDonationAudit(req.user, "DONATION_CREATED", donation, { amountPaise: donation.amountPaise, paymentMethod: donation.paymentMethod });
-    await notifyFinancialUsers({
-      senderId: req.user._id,
-      type: "DONATION_SUBMITTED",
-      title: "Donation submitted",
-      message: `Donation ${donation.donationNumber} for ${formatRupees(donation.amountPaise)} is awaiting verification.`,
-      relatedEntityId: donation._id,
-      actionUrl: `/dashboard/donations/${donation._id}`,
-      dedupeKey: `donation-submitted:${donation._id.toString()}`
+    await recordDonationAudit(req.user, input.cashReceivedConfirmed ? "DONATION_CASH_RECEIVED" : "DONATION_CREATED", donation, {
+      amountPaise: donation.amountPaise,
+      paymentMethod: donation.paymentMethod,
+      cashReceivedConfirmed: input.cashReceivedConfirmed
     });
+    if (input.cashReceivedConfirmed) {
+      await notifyDonor(donation, req.user._id, "VERIFIED");
+      try {
+        await ensureDonationReceiptPdf(donation);
+      } catch (error) {
+        console.error("Donation receipt generation failed", {
+          stage: "donation.receipt.generate",
+          errorClass: error?.constructor?.name || "Error",
+          code: /^[A-Z0-9_]+$/.test(String(error?.code || "")) ? error.code : "RECEIPT_GENERATION_FAILED"
+        });
+      }
+    } else {
+      await notifyFinancialUsers({
+        senderId: req.user._id,
+        type: "DONATION_SUBMITTED",
+        title: "Donation submitted",
+        message: `Donation ${donation.donationNumber} for ${formatRupees(donation.amountPaise)} is awaiting verification.`,
+        relatedEntityId: donation._id,
+        actionUrl: `/dashboard/donations/${donation._id}`,
+        dedupeKey: `donation-submitted:${donation._id.toString()}`
+      });
+    }
     res.status(201).json({ success: true, data: { donation: serializeDonation(donation, req) } });
   } catch (error) { next(duplicateError(error)); }
 }
@@ -414,19 +531,83 @@ export async function verifyDonation(req, res, next) {
   try {
     if (!canManage(req.user.role)) return res.status(403).json({ success: false, message: "Only administrators and treasurers can verify donations" });
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ success: false, message: "Donation not found" });
-    const donation = await Donation.findById(req.params.id);
-    if (!donation) return res.status(404).json({ success: false, message: "Donation not found" });
-    if (donation.paymentStatus !== "PENDING") return res.status(409).json({ success: false, message: "Only pending donations can be verified" });
-    donation.paymentStatus = "VERIFIED";
-    donation.verificationStatus = "VERIFIED";
-    donation.verifiedBy = req.user._id;
-    donation.verifiedAt = new Date();
-    donation.rejectionReason = null;
-    donation.updatedBy = req.user._id;
-    await donation.save();
+    const input = validate(z.object({
+      cashReceivedConfirmed: z.boolean().optional()
+    }).strict(), req.body);
+    const existing = await Donation.findById(req.params.id).select("paymentMethod paymentStatus");
+    if (!existing) return res.status(404).json({ success: false, message: "Donation not found" });
+    if (existing.paymentStatus !== "PENDING") {
+      return res.status(409).json({ success: false, message: "Only pending donations can be verified" });
+    }
+    if (existing.paymentMethod === "CASH" && input.cashReceivedConfirmed !== true) {
+      return res.status(409).json({ success: false, message: "Cash donations require explicit physical receipt confirmation" });
+    }
+    const now = new Date();
+    const donation = await Donation.findOneAndUpdate(
+      { _id: req.params.id, paymentStatus: "PENDING" },
+      {
+        $set: {
+          paymentStatus: "VERIFIED",
+          verificationStatus: "VERIFIED",
+          verifiedBy: req.user._id,
+          verifiedAt: now,
+          rejectionReason: null,
+          updatedBy: req.user._id
+        }
+      },
+      { returnDocument: "after", runValidators: true }
+    );
+    if (!donation) {
+      if (!(await Donation.exists({ _id: req.params.id }))) return res.status(404).json({ success: false, message: "Donation not found" });
+      return res.status(409).json({ success: false, message: "Only pending donations can be verified" });
+    }
     await recordDonationAudit(req.user, "DONATION_VERIFIED", donation, { verifiedAt: donation.verifiedAt });
     await notifyDonor(donation, req.user._id, "VERIFIED");
-    res.json({ success: true, data: { donation: serializeDonation(donation, req) } });
+    if (donation.paymentMethod === "CASH") {
+      try {
+        await ensureDonationReceiptPdf(donation);
+      } catch (error) {
+        console.error("Donation receipt generation failed", {
+          stage: "donation.receipt.generate",
+          errorClass: error?.constructor?.name || "Error",
+          code: /^[A-Z0-9_]+$/.test(String(error?.code || "")) ? error.code : "RECEIPT_GENERATION_FAILED"
+        });
+      }
+    } else {
+      let pdf = null;
+      try {
+        pdf = await ensureDonationReceiptPdf(donation);
+      } catch (error) {
+        console.error("Donation receipt generation failed", {
+          stage: "donation.receipt.generate",
+          errorClass: error?.constructor?.name || "Error",
+          code: /^[A-Z0-9_]+$/.test(String(error?.code || "")) ? error.code : "RECEIPT_GENERATION_FAILED"
+        });
+      }
+      if (pdf) {
+        await emailDonationReceipt(donation, pdf);
+      }
+    }
+    const updatedDonation = await Donation.findById(donation._id);
+    res.json({ success: true, data: { donation: serializeDonation(updatedDonation, req) } });
+  } catch (error) { next(error); }
+}
+
+export async function retryDonationReceipt(req, res, next) {
+  try {
+    if (!canManage(req.user.role)) return res.status(403).json({ success: false, message: "Financial records are restricted" });
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ success: false, message: "Donation not found" });
+    const donation = await Donation.findById(req.params.id);
+    if (!donation) return res.status(404).json({ success: false, message: "Donation not found" });
+    if (donation.paymentStatus !== "VERIFIED") {
+      return res.status(409).json({ success: false, message: "A receipt is available only after payment verification" });
+    }
+    const pdf = await ensureDonationReceiptPdf(donation);
+    const receiptEmailStatus = await emailDonationReceipt(donation, pdf, { allowStaleSendingRetry: true });
+    if (receiptEmailStatus === "FAILED") {
+      return res.status(503).json({ success: false, message: "Receipt email delivery failed. Please retry later." });
+    }
+    res.json({ success: true, data: { receiptEmailStatus } });
   } catch (error) { next(error); }
 }
 
@@ -435,14 +616,22 @@ export async function rejectDonation(req, res, next) {
     if (!canManage(req.user.role)) return res.status(403).json({ success: false, message: "Only administrators and treasurers can reject donations" });
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ success: false, message: "Donation not found" });
     const input = validate(z.object({ reason: z.string().trim().min(3).max(500) }).strict(), req.body);
-    const donation = await Donation.findById(req.params.id);
-    if (!donation) return res.status(404).json({ success: false, message: "Donation not found" });
-    if (donation.paymentStatus !== "PENDING") return res.status(409).json({ success: false, message: "Only pending donations can be rejected" });
-    donation.paymentStatus = "REJECTED";
-    donation.verificationStatus = "REJECTED";
-    donation.rejectionReason = input.reason;
-    donation.updatedBy = req.user._id;
-    await donation.save();
+    const donation = await Donation.findOneAndUpdate(
+      { _id: req.params.id, paymentStatus: "PENDING" },
+      {
+        $set: {
+          paymentStatus: "REJECTED",
+          verificationStatus: "REJECTED",
+          rejectionReason: input.reason,
+          updatedBy: req.user._id
+        }
+      },
+      { returnDocument: "after", runValidators: true }
+    );
+    if (!donation) {
+      if (!(await Donation.exists({ _id: req.params.id }))) return res.status(404).json({ success: false, message: "Donation not found" });
+      return res.status(409).json({ success: false, message: "Only pending donations can be rejected" });
+    }
     await recordDonationAudit(req.user, "DONATION_REJECTED", donation, { reason: input.reason });
     await notifyDonor(donation, req.user._id, "REJECTED");
     res.json({ success: true, data: { donation: serializeDonation(donation, req) } });
@@ -451,10 +640,11 @@ export async function rejectDonation(req, res, next) {
 
 export async function getDonationReceipt(req, res, next) {
   try {
-    if (!canView(req.user.role)) return res.status(403).json({ success: false, message: "Financial records are restricted" });
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ success: false, message: "Donation not found" });
     const donation = await Donation.findById(req.params.id);
     if (!donation) return res.status(404).json({ success: false, message: "Donation not found" });
+    const isDonor = donation.donorUserId?.toString() === req.user._id.toString();
+    if (!canView(req.user.role) && !isDonor) return res.status(403).json({ success: false, message: "Financial records are restricted" });
     res.json({
       success: true,
       data: {
@@ -473,6 +663,26 @@ export async function getDonationReceipt(req, res, next) {
         }
       }
     });
+  } catch (error) { next(error); }
+}
+
+export async function getDonationReceiptPdf(req, res, next) {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ success: false, message: "Donation not found" });
+    const donation = await Donation.findById(req.params.id).select("+receiptPdf");
+    if (!donation) return res.status(404).json({ success: false, message: "Donation not found" });
+    const isDonor = donation.donorUserId?.toString() === req.user._id.toString();
+    if (!canView(req.user.role) && !isDonor) return res.status(403).json({ success: false, message: "Financial records are restricted" });
+    if (donation.paymentStatus !== "VERIFIED") {
+      return res.status(409).json({ success: false, message: "A receipt is available only after payment verification" });
+    }
+    const pdf = await ensureDonationReceiptPdf(donation);
+    res.set({
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `attachment; filename="${donation.receiptNumber}.pdf"`,
+      "Cache-Control": "private, no-store"
+    });
+    res.send(pdf);
   } catch (error) { next(error); }
 }
 

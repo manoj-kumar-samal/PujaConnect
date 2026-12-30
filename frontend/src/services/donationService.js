@@ -34,5 +34,28 @@ export const donationService = {
   verify: (id) => request(`/donations/${id}/verify`, { method: "PATCH", body: "{}" }),
   reject: (id, reason) => request(`/donations/${id}/reject`, { method: "PATCH", body: JSON.stringify({ reason }) }),
   receipt: (id) => request(`/donations/${id}/receipt`),
-  history: (id) => request(`/donations/${id}/history`)
+  history: (id) => request(`/donations/${id}/history`),
+  mine: (params = {}) => {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") search.set(key, value);
+    });
+    return request(`/donations/mine?${search.toString()}`);
+  },
+  publicBankAccount: () => request("/donations/public/bank-account"),
+  publicSubmit: (body) => request("/donations/public", { method: "POST", body: JSON.stringify(body) }),
+  bankAccounts: () => request("/donations/bank-accounts"),
+  createBankAccount: (body) => request("/donations/bank-accounts", { method: "POST", body: JSON.stringify(body) }),
+  updateBankAccount: (id, body) => request(`/donations/bank-accounts/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  activateBankAccount: (id) => request(`/donations/bank-accounts/${id}/activate`, { method: "POST", body: "{}" }),
+  deactivateBankAccount: (id) => request(`/donations/bank-accounts/${id}/deactivate`, { method: "POST", body: "{}" }),
+  retryReceipt: (id) => request(`/donations/${id}/receipt/retry`, { method: "POST", body: "{}" }),
+  async downloadReceipt(id) {
+    const response = await fetch(`${API_URL}/donations/${id}/receipt.pdf`, { credentials: "include", cache: "no-store" });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.message || "Receipt download failed");
+    }
+    return response.blob();
+  }
 };

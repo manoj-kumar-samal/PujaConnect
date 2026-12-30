@@ -26,8 +26,26 @@ test("create expense and donation forms use simplified fields", () => {
   assert.equal(expense.includes('id="invoiceNumber"'), false);
   assert.equal(expense.includes('id="receiptUrl"'), false);
   assert.equal(expense.includes('id="transactionReference"'), false);
-  assert.equal(donation.includes('id="transactionReference"'), false);
+  assert.equal(donation.includes('id="transactionReference"'), true);
   assert.equal(donation.includes('id="notes"'), false);
+});
+
+test("public donations retain UPI Intent and offer bank transfer without QR assets", () => {
+  const form = fs.readFileSync(new URL("../src/components/public/DonationForm.jsx", import.meta.url), "utf8");
+  const page = fs.readFileSync(new URL("../src/components/public/DonatePageContent.jsx", import.meta.url), "utf8");
+  assert.match(form, /upi:\/\/pay\?/);
+  assert.match(form, /BANK_TRANSFER/);
+  assert.match(form, /publicBankAccount/);
+  assert.doesNotMatch(form, /committee-upi-qr|qrMissing|Treasurer-authorized UPI QR/i);
+  assert.doesNotMatch(page, /Scan the displayed Treasurer-authorized QR/i);
+});
+
+test("cash receipt confirmation and Admin-only bank account settings are present", () => {
+  const donationForm = fs.readFileSync(new URL("../src/app/dashboard/donations/new/page.jsx", import.meta.url), "utf8");
+  const bankSettings = fs.readFileSync(new URL("../src/app/dashboard/bank-accounts/page.jsx", import.meta.url), "utf8");
+  assert.match(donationForm, /cashReceivedConfirmed/);
+  assert.doesNotMatch(donationForm, /<option>\{tUi\("ONLINE"\)\}<\/option>/);
+  assert.match(bankSettings, /user\?\.role !== "ADMIN"/);
 });
 
 test("expense UI has no approve or reject workflow", () => {

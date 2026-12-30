@@ -21,9 +21,22 @@ function ReceiptContent() {
   if (error) return <div className="rounded-[var(--radius-lg)] border border-red-200 bg-red-50 p-6 text-red-700">{error}</div>;
   if (!data) return <div className="p-8 text-[var(--color-muted)]">Loading receipt...</div>;
   const receipt = data.receipt;
+  async function downloadPdf() {
+    try {
+      const pdf = await donationService.downloadReceipt(params.id);
+      const url = URL.createObjectURL(pdf);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${receipt.receiptNumber}.pdf`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (requestError) {
+      setError(tUi(requestError.message));
+    }
+  }
   return (
     <div>
-      <div className="mb-4 flex justify-end print:hidden"><Button onClick={() => window.print()}>{tUi("Print receipt")}</Button></div>
+      <div className="mb-4 flex justify-end gap-3 print:hidden">{data.confirmed && <Button variant="secondary" onClick={downloadPdf}>{tUi("Download PDF")}</Button>}<Button disabled={!data.confirmed} onClick={() => window.print()}>{tUi("Print receipt")}</Button></div>
       <article className="mx-auto max-w-2xl rounded-[var(--radius-lg)] border-2 border-[var(--color-border)] bg-white p-8 text-black">
         <header className="text-center"><h1 className="text-2xl font-bold">{tUi("Bajaranga Puja Committee")}</h1><p className="mt-1 text-sm">Palapatana, Srirampur, Odisha</p><p className={`mt-4 inline-block rounded px-3 py-1 text-sm font-bold ${data.confirmed ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-800"}`}>{data.confirmed ? "CONFIRMED RECEIPT" : `PENDING — ${receipt.status}`}</p></header>
         <dl className="mt-8 grid gap-4 border-y border-gray-300 py-6 sm:grid-cols-2">

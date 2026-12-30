@@ -174,6 +174,73 @@ test("Gmail API delivery surfaces only a sanitized HTTP failure code", async () 
   );
 });
 
+test("Gmail API sends PDF receipt attachments as MIME base64 parts", async () => {
+  let rawMessage;
+  await sendTransactionalEmail({
+    to: "member@example.test",
+    subject: "Receipt BPC-2027-0001",
+    text: "Your receipt is attached.",
+    html: "<p>Your receipt is attached.</p>",
+    attachments: [{
+      filename: "BPC-2027-0001.pdf",
+      content: Buffer.from("%PDF-test"),
+      contentType: "application/pdf"
+    }],
+    config: gmailConfig,
+    oauthClientFactory: () => ({
+      setCredentials() {},
+      async getAccessToken() { return { token: "mock-access-token" }; }
+    }),
+    fetchImpl: async (_url, options) => {
+      rawMessage = Buffer.from(JSON.parse(options.body).raw, "base64url").toString("utf8");
+      return { ok: true, async json() { return { id: "mock-message-id" }; } };
+    }
+  });
+  assert.match(rawMessage, /multipart\/mixed/);
+  assert.match(rawMessage, /Content-Type: application\/pdf; name="BPC-2027-0001\.pdf"/);
+  assert.match(rawMessage, /Content-Disposition: attachment; filename="BPC-2027-0001\.pdf"/);
+  assert.match(rawMessage, /JVBERi10ZXN0/);
+});
+
+test("Gmail API rejects invalid or oversized attachments before sending", async () => {
+  let apiCalled = false;
+  const options = {
+    to: "member@example.test",
+    subject: "Receipt",
+    text: "Receipt attached.",
+    html: "<p>Receipt attached.</p>",
+    config: gmailConfig,
+    oauthClientFactory: () => ({
+      setCredentials() {},
+      async getAccessToken() { return { token: "mock-access-token" }; }
+    }),
+    fetchImpl: async () => {
+      apiCalled = true;
+      return { ok: true, async json() { return { id: "mock-message-id" }; } };
+    }
+  };
+
+  await assert.rejects(
+    sendTransactionalEmail({
+      ...options,
+      attachments: [{ filename: "receipt.pdf", content: "", contentType: "application/pdf" }]
+    }),
+    (error) => error.code === "EMAIL_ATTACHMENT_INVALID"
+  );
+  await assert.rejects(
+    sendTransactionalEmail({
+      ...options,
+      attachments: [{
+        filename: "receipt.pdf",
+        content: Buffer.alloc(10 * 1024 * 1024 + 1),
+        contentType: "application/pdf"
+      }]
+    }),
+    (error) => error.code === "EMAIL_ATTACHMENTS_TOO_LARGE"
+  );
+  assert.equal(apiCalled, false);
+});
+
 test("OAuth refresh failures prevent sending and preserve the provider error code", async () => {
   let apiCalled = false;
   await assert.rejects(

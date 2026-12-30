@@ -1,9 +1,11 @@
 const ROLE_NAVIGATION = Object.freeze({
   ADMIN: [
     ["Dashboard", "/dashboard"],
+    ["My Donations", "/dashboard/my-donations"],
     ["Members", "/dashboard/members"],
     ["User Management", "/dashboard/users"],
     ["Donations", "/dashboard/donations"],
+    ["Bank Accounts", "/dashboard/bank-accounts"],
     ["Expenses", "/dashboard/expenses"],
     ["Financial Reports", "/dashboard/reports/financial"],
     ["Events", "/dashboard/events"],
@@ -14,6 +16,7 @@ const ROLE_NAVIGATION = Object.freeze({
   ],
   TREASURER: [
     ["Dashboard", "/dashboard"],
+    ["My Donations", "/dashboard/my-donations"],
     ["Members", "/dashboard/members"],
     ["Donations", "/dashboard/donations"],
     ["UPI Verification", "/dashboard/donations?tab=upi"],
@@ -27,6 +30,7 @@ const ROLE_NAVIGATION = Object.freeze({
   ],
   SECRETARY: [
     ["Dashboard", "/dashboard"],
+    ["My Donations", "/dashboard/my-donations"],
     ["Members", "/dashboard/members"],
     ["Events", "/dashboard/events"],
     ["Announcements", "/dashboard/announcements"],
@@ -36,6 +40,7 @@ const ROLE_NAVIGATION = Object.freeze({
   ],
   MEMBER: [
     ["Dashboard", "/dashboard"],
+    ["My Donations", "/dashboard/my-donations"],
     ["My Profile", "/dashboard/members"],
     ["My Tasks", "/dashboard/my-tasks"],
     ["Announcements", "/dashboard/announcements"],

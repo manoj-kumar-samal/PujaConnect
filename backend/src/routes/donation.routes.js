@@ -1,7 +1,15 @@
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
-import { authenticate, authorizePermissions } from "../middleware/auth.middleware.js";
+import { authenticate, optionalAuthenticate, authorizePermissions } from "../middleware/auth.middleware.js";
 import { rateLimitKeyGenerator } from "../middleware/rateLimitKeyGenerator.js";
+import {
+  activateBankAccount,
+  createBankAccount,
+  deactivateBankAccount,
+  getActiveBankAccount,
+  listBankAccounts,
+  updateBankAccount
+} from "../controllers/bankAccount.controller.js";
 import {
   listDonations,
   getDonation,
@@ -13,7 +21,11 @@ import {
   getDonationReceipt,
   getDonationHistory,
   getDonationStats,
-  submitPublicUpiDonation
+  submitPublicUpiDonation,
+  submitPublicDonation,
+  getMyDonations,
+  getDonationReceiptPdf,
+  retryDonationReceipt
 } from "../controllers/donation.controller.js";
 
 export const donationRouter = Router();
@@ -25,11 +37,21 @@ const publicUpiLimiter = rateLimit({
   legacyHeaders: false,
   message: { success: false, message: "Too many public donation submissions. Try again later." }
 });
-donationRouter.post("/public/upi", publicUpiLimiter, submitPublicUpiDonation);
+donationRouter.post("/public/upi", publicUpiLimiter, optionalAuthenticate, submitPublicUpiDonation);
+donationRouter.get("/public/bank-account", getActiveBankAccount);
+donationRouter.post("/public", publicUpiLimiter, optionalAuthenticate, submitPublicDonation);
 donationRouter.use(authenticate);
 
+donationRouter.get("/mine", getMyDonations);
+donationRouter.get("/bank-accounts", authorizePermissions("committee.bank_accounts.manage"), listBankAccounts);
+donationRouter.post("/bank-accounts", authorizePermissions("committee.bank_accounts.manage"), createBankAccount);
+donationRouter.patch("/bank-accounts/:id", authorizePermissions("committee.bank_accounts.manage"), updateBankAccount);
+donationRouter.post("/bank-accounts/:id/activate", authorizePermissions("committee.bank_accounts.manage"), activateBankAccount);
+donationRouter.post("/bank-accounts/:id/deactivate", authorizePermissions("committee.bank_accounts.manage"), deactivateBankAccount);
 donationRouter.get("/stats", authorizePermissions("donations.view"), getDonationStats);
 donationRouter.get("/:id/receipt", authorizePermissions("donations.view"), getDonationReceipt);
+donationRouter.get("/:id/receipt.pdf", getDonationReceiptPdf);
+donationRouter.post("/:id/receipt/retry", authorizePermissions("donations.verify"), retryDonationReceipt);
 donationRouter.get("/:id/history", authorizePermissions("donations.view"), getDonationHistory);
 donationRouter.patch("/:id/verify", authorizePermissions("donations.verify"), verifyDonation);
 donationRouter.patch("/:id/reject", authorizePermissions("donations.verify"), rejectDonation);

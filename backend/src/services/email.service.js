@@ -6,6 +6,8 @@ import { withVerificationStage } from "../utils/verificationDiagnostics.js";
 import { User } from "../models/User.js";
 
 const GMAIL_API_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
+const MAX_EMAIL_ATTACHMENTS = 5;
+const MAX_EMAIL_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
 function normalizeEmail(email) {
   return String(email || "").trim().toLowerCase();
@@ -61,7 +63,56 @@ function base64Lines(value) {
   return encoded.match(/.{1,76}/g)?.join("\r\n") || "";
 }
 
-function createRawMessage({ from, to, subject, text, html }) {
+function validateEmailAttachments(attachments) {
+  if (!Array.isArray(attachments) || attachments.length > MAX_EMAIL_ATTACHMENTS) {
+    const error = new Error("Invalid email attachments");
+    error.statusCode = 400;
+    error.code = "EMAIL_ATTACHMENTS_INVALID";
+    throw error;
+  }
+  let totalBytes = 0;
+  const validated = attachments.map((attachment) => {
+    const validContent = Buffer.isBuffer(attachment?.content) ||
+      attachment?.content instanceof Uint8Array ||
+      typeof attachment?.content === "string";
+    if (
+      !attachment ||
+      typeof attachment.filename !== "string" ||
+      !attachment.filename.trim() ||
+      attachment.filename.length > 255 ||
+      !/^[\w.+-]+\/[\w.+-]+$/.test(attachment.contentType || "") ||
+      !validContent
+    ) {
+      const error = new Error("Invalid email attachment");
+      error.statusCode = 400;
+      error.code = "EMAIL_ATTACHMENT_INVALID";
+      throw error;
+    }
+    const contentSize = typeof attachment.content === "string"
+      ? Buffer.byteLength(attachment.content)
+      : attachment.content.byteLength;
+    if (contentSize === 0) {
+      const error = new Error("Email attachment is empty");
+      error.statusCode = 400;
+      error.code = "EMAIL_ATTACHMENT_INVALID";
+      throw error;
+    }
+    totalBytes += contentSize;
+    if (totalBytes > MAX_EMAIL_ATTACHMENT_BYTES) {
+      const error = new Error("Email attachments exceed the size limit");
+      error.statusCode = 413;
+      error.code = "EMAIL_ATTACHMENTS_TOO_LARGE";
+      throw error;
+    }
+    const content = Buffer.isBuffer(attachment.content)
+      ? attachment.content
+      : Buffer.from(attachment.content);
+    return { ...attachment, content };
+  });
+  return validated;
+}
+
+function createRawMessage({ from, to, subject, text, html, attachments = [] }) {
   if (/[\r\n]/.test(subject)) {
     const error = new Error("Invalid email message subject");
     error.statusCode = 400;
@@ -74,13 +125,7 @@ function createRawMessage({ from, to, subject, text, html }) {
     ? subject
     : `=?UTF-8?B?${Buffer.from(subject, "utf8").toString("base64")}?=`;
   const boundary = `PujaConnect_${crypto.randomBytes(18).toString("hex")}`;
-  const mimeMessage = [
-    `From: ${sender}`,
-    `To: ${recipient}`,
-    `Subject: ${encodedSubject}`,
-    "MIME-Version: 1.0",
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    "",
+  const alternative = [
     `--${boundary}`,
     'Content-Type: text/plain; charset="UTF-8"',
     "Content-Transfer-Encoding: base64",
@@ -91,9 +136,50 @@ function createRawMessage({ from, to, subject, text, html }) {
     "Content-Transfer-Encoding: base64",
     "",
     base64Lines(html),
-    `--${boundary}--`,
-    ""
+    `--${boundary}--`
   ].join("\r\n");
+  const mimeMessage = attachments.length
+    ? [
+      `From: ${sender}`,
+      `To: ${recipient}`,
+      `Subject: ${encodedSubject}`,
+      "MIME-Version: 1.0",
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      "",
+      `--${boundary}`,
+      'Content-Type: multipart/alternative; boundary="PujaConnectAlternative"',
+      "",
+      alternative.replaceAll(boundary, "PujaConnectAlternative"),
+      ...attachments.flatMap((attachment) => {
+        const filename = String(attachment.filename || "attachment")
+          .replace(/[\r\n"\\]/g, "_")
+          .slice(0, 120);
+        const contentType = /^[\w.+-]+\/[\w.+-]+$/.test(attachment.contentType || "")
+          ? attachment.contentType
+          : "application/octet-stream";
+        const encoded = Buffer.from(attachment.content).toString("base64").match(/.{1,76}/g)?.join("\r\n") || "";
+        return [
+          `--${boundary}`,
+          `Content-Type: ${contentType}; name="${filename}"`,
+          "Content-Transfer-Encoding: base64",
+          `Content-Disposition: attachment; filename="${filename}"`,
+          "",
+          encoded
+        ];
+      }),
+      `--${boundary}--`,
+      ""
+    ].join("\r\n")
+    : [
+      `From: ${sender}`,
+      `To: ${recipient}`,
+      `Subject: ${encodedSubject}`,
+      "MIME-Version: 1.0",
+      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      "",
+      alternative,
+      ""
+    ].join("\r\n");
   return Buffer.from(mimeMessage, "utf8").toString("base64url");
 }
 
@@ -102,10 +188,12 @@ export async function sendTransactionalEmail({
   subject,
   text,
   html,
+  attachments = [],
   config = env,
   oauthClientFactory = (clientId, clientSecret) => new OAuth2Client(clientId, clientSecret),
   fetchImpl = globalThis.fetch
 }) {
+  attachments = validateEmailAttachments(attachments);
   if (!isEmailConfigured(config)) {
     const error = new Error("Gmail API is not configured");
     error.statusCode = 503;
@@ -124,7 +212,7 @@ export async function sendTransactionalEmail({
     throw error;
   }
 
-  const raw = createRawMessage({ from: config.EMAIL_FROM_ADDRESS, to, subject, text, html });
+  const raw = createRawMessage({ from: config.EMAIL_FROM_ADDRESS, to, subject, text, html, attachments });
   const response = await fetchImpl(GMAIL_API_SEND_URL, {
     method: "POST",
     headers: {
