@@ -2,12 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ensureCsrfToken } from "../src/middleware/csrf.middleware.js";
 
-function runMiddleware({ method, path = "/api/v1/test", cookieToken, headerToken }) {
+function runMiddleware({ method, path = "/api/v1/test", cookieToken, headerToken, authorization }) {
   const req = {
     method,
     path,
     cookies: cookieToken ? { pujaconnect_csrf: cookieToken } : {},
-    headers: headerToken ? { "x-csrf-token": headerToken } : {}
+    headers: {
+      ...(headerToken ? { "x-csrf-token": headerToken } : {}),
+      ...(authorization ? { authorization } : {})
+    }
   };
   const result = { next: false, cookie: null, statusCode: null, payload: null };
   const res = {
@@ -60,6 +63,12 @@ test("accepts protected mutations only when the header matches the CSRF cookie",
   for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
     assert.equal(runMiddleware({ method, cookieToken: "matching-token", headerToken: "matching-token" }).next, true);
     assert.equal(runMiddleware({ method, cookieToken: "cookie-token", headerToken: "wrong-token" }).statusCode, 403);
+  }
+});
+
+test("skips CSRF comparison for Bearer-authenticated protected mutations", () => {
+  for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
+    assert.equal(runMiddleware({ method, authorization: "Bearer mobile-token" }).next, true);
   }
 });
 

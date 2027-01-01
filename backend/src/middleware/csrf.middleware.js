@@ -26,6 +26,10 @@ export function ensureCsrfToken(req, res, next) {
     return next();
   }
 
+  if (req.headers.authorization?.startsWith("Bearer ")) {
+    return next();
+  }
+
   const cookieToken = req.cookies?.pujaconnect_csrf;
   const headerToken = req.headers["x-csrf-token"];
   if (

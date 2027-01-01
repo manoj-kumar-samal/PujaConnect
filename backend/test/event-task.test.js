@@ -19,6 +19,7 @@ const { Task } = await import("../src/models/Task.js");
 const { AuditLog } = await import("../src/models/AuditLog.js");
 const { Notification } = await import("../src/models/Notification.js");
 const { createToken } = await import("../src/middleware/auth.middleware.js");
+const { getUpcomingEvents } = await import("../src/services/dashboard.service.js");
 
 async function createUser(role, suffix) {
   const user = await User.create({ fullName: `${role} Task User ${suffix}`, email: `phase10-${role}-${suffix}@test.local`, phone: `+9197${String(suffix).padStart(8, "0")}`, passwordHash: "unused", role, accountStatus: "ACTIVE", emailVerified: true });
@@ -234,6 +235,46 @@ test("timestamps store UTC and 11 February 2027 midnight boundary is preserved",
   }).format(stored.startDateTime);
   assert.match(kolkataStart, /11/);
   assert.match(kolkataStart, /02/);
+});
+
+test("dashboard upcoming events filter, sort and limit by startDateTime", async () => {
+  const now = Date.now();
+  const adminId = (await User.findOne({ role: "ADMIN" }))._id;
+  const startsAt = (offset) => new Date(now + offset);
+  const endsAt = (offset) => new Date(now + offset + 60_000);
+
+  await Event.create([
+    {
+      eventNumber: "EVT-2027-9901",
+      title: "Later Published Event",
+      eventType: "MEETING",
+      startDateTime: startsAt(120_000),
+      endDateTime: endsAt(120_000),
+      status: "PUBLISHED",
+      createdBy: adminId,
+      updatedBy: adminId
+    },
+    {
+      eventNumber: "EVT-2027-9902",
+      title: "Soonest Published Event",
+      eventType: "MEETING",
+      startDateTime: startsAt(60_000),
+      endDateTime: endsAt(60_000),
+      status: "PUBLISHED",
+      createdBy: adminId,
+      updatedBy: adminId
+    }
+  ]);
+  await Event.collection.insertOne({
+    title: "Unpublished Event",
+    startDateTime: startsAt(30_000),
+    status: "UNPUBLISHED"
+  });
+
+  const events = await getUpcomingEvents(1);
+
+  assert.equal(events.length, 1);
+  assert.equal(events[0].title, "Soonest Published Event");
 });
 
 test("dashboard task statistics come from actual database records", async () => {

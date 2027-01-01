@@ -89,7 +89,7 @@ export async function loginController(req, res, next) {
     if (!user) return res.status(401).json({ success: false, message: "Email or password is incorrect" });
     const token = createToken(user);
     setAuthCookie(res, token);
-    res.json({ success: true, data: { user: user.toSafeObject() } });
+    res.json({ success: true, data: { token, user: user.toSafeObject() } });
   } catch (error) {
     if (error.code === "EMAIL_NOT_VERIFIED") {
       return res.status(error.statusCode || 403).json({
@@ -147,7 +147,7 @@ export async function verifyRegistrationOtpController(req, res, next) {
     const token = await withVerificationStage(correlationId, "response.token_create", async () => createToken(user));
     await withVerificationStage(correlationId, "response.cookie_set", async () => setAuthCookie(res, token));
     await withVerificationStage(correlationId, "response.send", async () =>
-      res.status(201).json({ success: true, data: { user: user.toSafeObject() } })
+      res.status(201).json({ success: true, data: { token, user: user.toSafeObject() } })
     );
   } catch (error) {
     next(error);

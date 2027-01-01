@@ -242,9 +242,9 @@ export async function getUpcomingEvents(limit = 10) {
   const db = mongoose.connection.db;
   if (!(await collectionExists(db, "events"))) return [];
   return collection(db, "events").find({
-    startDate: { $gte: new Date() },
+    startDateTime: { $gte: new Date() },
     status: { $ne: "UNPUBLISHED" }
-  }).sort({ startDate: 1 }).limit(limit).toArray();
+  }).sort({ startDateTime: 1 }).limit(limit).toArray();
 }
 
 export async function getRecentAnnouncements(limit = 10) {

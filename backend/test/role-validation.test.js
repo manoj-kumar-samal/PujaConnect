@@ -1,6 +1,7 @@
 import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import { OAuth2Client } from "google-auth-library";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
@@ -114,10 +115,66 @@ test("the four supported roles can authenticate", async () => {
       password
     });
     assert.equal(response.status, 200);
+    assert.equal(typeof response.body.data.token, "string");
     assert.equal(response.body.data.user.role, role);
     assert.ok(Array.isArray(response.body.data.user.permissions));
     assert.equal(response.body.data.user.permissions.includes("*"), role === "ADMIN");
+    assert.ok(response.headers["set-cookie"].some((cookie) =>
+      cookie.startsWith("pujaconnect_auth=") && cookie.includes("HttpOnly")
+    ));
+    const cookie = response.headers["set-cookie"]
+      .find((value) => value.startsWith("pujaconnect_auth="))
+      .split(";")[0];
+    const profile = await request.get("/api/v1/auth/me").set("Cookie", cookie);
+    assert.equal(profile.status, 200);
+    assert.equal(profile.body.data.user.role, role);
   }
+});
+
+test("mobile Bearer and web cookie authentication preserve their CSRF behavior", async () => {
+  const user = await User.create({
+    fullName: "Dual Auth Member",
+    email: "dual-auth@test.local",
+    passwordHash: await hashPassword("StrongPassword1!"),
+    role: "MEMBER",
+    accountStatus: "ACTIVE"
+  });
+  const token = createToken(user);
+  const cookieValue = `pujaconnect_auth=${token}`;
+
+  const cookieMe = await request.get("/api/v1/auth/me").set("Cookie", cookieValue);
+  assert.equal(cookieMe.status, 200);
+  assert.equal(cookieMe.body.data.user.id, user._id.toString());
+  assert.equal(cookieMe.body.data.token, undefined);
+
+  const csrfMissing = await request.patch("/api/v1/auth/me/profile")
+    .set("Cookie", cookieValue)
+    .send({ fullName: "Cookie Updated" });
+  assert.equal(csrfMissing.status, 403);
+
+  const cookieWithCsrf = await request.patch("/api/v1/auth/me/profile")
+    .set("Cookie", `${cookieValue}; pujaconnect_csrf=web-csrf-token`)
+    .set("X-CSRF-Token", "web-csrf-token")
+    .send({ fullName: "Cookie Updated" });
+  assert.equal(cookieWithCsrf.status, 200);
+
+  const bearerProfile = await request.patch("/api/v1/auth/me/profile")
+    .set("Authorization", `Bearer ${token}`)
+    .send({ fullName: "Bearer Updated" });
+  assert.equal(bearerProfile.status, 200);
+
+  const invalidBearer = await request.get("/api/v1/auth/me")
+    .set("Authorization", "Bearer invalid-token");
+  assert.equal(invalidBearer.status, 401);
+
+  const expiredBearerToken = jwt.sign(
+    { sub: user._id.toString(), role: user.role, tokenVersion: user.tokenVersion },
+    process.env.JWT_SECRET,
+    { expiresIn: -1 }
+  );
+  const expiredBearer = await request.get("/api/v1/auth/me")
+    .set("Authorization", `Bearer ${expiredBearerToken}`);
+  assert.equal(expiredBearer.status, 401);
 });
 
 test("assigned role persists in User, login, and authenticated profile", async () => {
@@ -368,7 +425,11 @@ test("public registration requires email and activates only after OTP verificati
 
   const verified = await completeRegistration(request, "public-member@test.local");
   assert.equal(verified.status, 201);
+  assert.equal(typeof verified.body.data.token, "string");
   const registeredUser = verified.body.data.user;
+  assert.ok(verified.headers["set-cookie"].some((cookie) =>
+    cookie.startsWith("pujaconnect_auth=") && cookie.includes("HttpOnly")
+  ));
   assert.equal(registeredUser.role, "MEMBER");
   assert.equal(registeredUser.accountStatus, "ACTIVE");
   assert.equal(registeredUser.emailVerified, true);
